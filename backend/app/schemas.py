@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, List
 from datetime import datetime
 from enum import Enum
@@ -10,6 +10,19 @@ class UserCreate(BaseModel):
     email: Optional[str] = Field(default=None, max_length=255)
     password: str = Field(..., min_length=6, max_length=128)
     gender: Optional[str] = "neutral"
+    avatar_url: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("avatar_url")
+    @classmethod
+    def validate_avatar_url(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        val = v.strip()
+        if not val:
+            return None
+        if not (val.startswith("https://api.dicebear.com/") or val.startswith("/uploads/")):
+            raise ValueError("Avatar URL must be a DiceBear URL or uploaded image path")
+        return val
 
     @field_validator("username")
     @classmethod
@@ -45,9 +58,9 @@ class UserResponse(BaseModel):
     created_at: datetime
     oauth_provider: Optional[str] = None
     avatar_url: Optional[str] = None
-    
-    class Config:
-        from_attributes = True
+    access_token: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
 
 class Token(BaseModel):
     access_token: str
@@ -69,12 +82,11 @@ class ProjectResponse(BaseModel):
     owner_id: int
     is_public: bool = False
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class RoomCreate(BaseModel):
-    name: str
+    name: str = Field(..., min_length=1, max_length=100)
     project_id: int
     is_private: Optional[bool] = False
 
@@ -86,8 +98,7 @@ class RoomResponse(BaseModel):
     creator_id: Optional[int] = None
     is_private: bool = False
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class CodeLanguage(str, Enum):
@@ -106,13 +117,13 @@ class MessageCreate(BaseModel):
     sender: str
     type: str  # "text" or "code"
     language: Optional[CodeLanguage] = None
-    content: str
+    content: str = Field(..., max_length=20000)
     stdin: Optional[str] = None  # pre-filled stdin for input() calls
     reply_to_id: Optional[int] = None
     attachments: Optional[list["AttachmentUploadResponse"]] = []
 
 class MessageEdit(BaseModel):
-    content: str
+    content: str = Field(..., min_length=1, max_length=20000)
 
 class MessageResponse(MessageCreate):
     id: int
@@ -124,8 +135,7 @@ class MessageResponse(MessageCreate):
     reply_to: Optional['MessageResponse'] = None
     attachments: list["MessageAttachmentResponse"] = []
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class AttachmentUploadResponse(BaseModel):
     file_name: str
@@ -138,20 +148,20 @@ class MessageAttachmentResponse(AttachmentUploadResponse):
     id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # New Schema for Room Members
 class RoomMemberResponse(BaseModel):
     user_id: int
     username: Optional[str] = None  # joined via relationship
     nickname: Optional[str] = None  # mapped in main.py
+    gender: Optional[str] = None
+    avatar_url: Optional[str] = None
     role: str
     status: str
     joined_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class CodeExecutionResponse(BaseModel):
     id: int
@@ -161,20 +171,20 @@ class CodeExecutionResponse(BaseModel):
     status: str
     runtime: str | None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ProjectMemberResponse(BaseModel):
     user_id: int
     username: Optional[str] = None
     nickname: Optional[str] = None
+    gender: Optional[str] = None
+    avatar_url: Optional[str] = None
     role: str
     status: str
     joined_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class InviteResponse(BaseModel):
     id: int
@@ -186,8 +196,7 @@ class InviteResponse(BaseModel):
     status: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class AccessRequestResponse(BaseModel):
     id: int
@@ -199,17 +208,16 @@ class AccessRequestResponse(BaseModel):
     status: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class UserSearchResponse(BaseModel):
     id: int
     username: str
     nickname: Optional[str] = None
     gender: Optional[str] = None
+    avatar_url: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
-MessageResponse.update_forward_refs()
+MessageResponse.model_rebuild()

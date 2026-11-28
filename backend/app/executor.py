@@ -5,7 +5,10 @@ import sys
 import tempfile
 import time
 import uuid
-import resource as _resource
+try:
+    import resource as _resource
+except ImportError:
+    _resource = None
 
 # Limits
 MAX_TIMEOUT = 15          # seconds
@@ -72,6 +75,8 @@ def _truncate(text: str, limit: int = MAX_OUTPUT) -> str:
 
 def _preexec(memory_limit_mb: int = 256, file_limit_mb: int = 10):
     """Called in the child process before exec – set resource limits."""
+    if _resource is None:
+        return
     if memory_limit_mb > 0:
         try:
             # Cap virtual memory, but keep it configurable per runtime.

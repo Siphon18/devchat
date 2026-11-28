@@ -1,280 +1,233 @@
-// Use environment variable for API URL, fallback to localhost for development
 const BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
-function getHeaders() {
-    const token = localStorage.getItem("token");
-    return {
-        "Content-Type": "application/json",
-        "Authorization": token ? `Bearer ${token}` : ""
-    };
+export function getApiBase() {
+  return BASE;
 }
 
-export async function getProjects() {
-    const res = await fetch(`${BASE}/projects`, {
-        headers: getHeaders()
-    });
+function getAuthHeaders(extra = {}) {
+  const token = localStorage.getItem("token");
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...extra,
+  };
+}
+
+async function request(path, options = {}) {
+  const { headers = {}, ...rest } = options;
+  const res = await fetch(`${BASE}${path}`, {
+    ...rest,
+    headers: getAuthHeaders({
+      ...(rest.body && !(rest.body instanceof FormData) && !(rest.body instanceof URLSearchParams)
+        ? { "Content-Type": "application/json" }
+        : {}),
+      ...headers,
+    }),
+  });
+
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const err = await res.json();
+      if (err?.detail) {
+        detail = typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail);
+      }
+    } catch {
+      // ignore non-JSON error bodies
+    }
+    const error = new Error(detail);
+    error.status = res.status;
+    throw error;
+  }
+
+  const contentType = res.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
     return res.json();
+  }
+  return null;
+}
+
+// --- Auth & User ---
+
+export async function loginWithPassword(username, password) {
+  const body = new URLSearchParams();
+  body.append("username", username);
+  body.append("password", password);
+  return request("/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+  });
+}
+
+export async function registerAccount({ username, email, password, gender, avatar_url = null }) {
+  return request("/register", {
+    method: "POST",
+    body: JSON.stringify({ username, email, password, gender, avatar_url }),
+  });
+}
+
+export async function completeOAuthCallback(provider, { code, state }) {
+  return request(`/oauth/${provider}/callback`, {
+    method: "POST",
+    body: JSON.stringify({ code, state }),
+  });
+}
+
+export async function getCurrentUser() {
+  return request("/users/me");
+}
+
+export async function updateUserProfile({ nickname, avatar_url, gender, username }) {
+  return request("/users/me", {
+    method: "PATCH",
+    body: JSON.stringify({
+      ...(nickname !== undefined ? { nickname } : {}),
+      ...(avatar_url !== undefined ? { avatar_url } : {}),
+      ...(gender !== undefined ? { gender } : {}),
+      ...(username !== undefined ? { username } : {}),
+    }),
+  });
+}
+
+// --- Projects & Rooms ---
+
+export async function getProjects() {
+  return request("/projects");
 }
 
 export async function getRooms(projectId) {
-    const res = await fetch(`${BASE}/rooms/${projectId}`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/rooms/${projectId}`);
 }
 
-export async function getMessages(roomId) {
-    const res = await fetch(`${BASE}/messages/${roomId}`, {
-        headers: getHeaders()
-    });
-    return res.json();
+export async function getMessages(roomId, { limit = 200, offset = 0 } = {}) {
+  return request(`/messages/${roomId}?limit=${limit}&offset=${offset}`);
 }
-
 
 export async function clearRoomMessages(roomId) {
-    const res = await fetch(`${BASE}/messages/room/${roomId}`, {
-        method: "DELETE",
-        headers: getHeaders()
-    });
-    if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Failed to clear messages");
-    }
-    return res.json();
+  return request(`/messages/room/${roomId}`, { method: "DELETE" });
 }
 
 export async function createProject(name, isPublic = false) {
-    const res = await fetch(`${BASE}/projects`, {
-        method: "POST",
-        headers: getHeaders(),
-        body: JSON.stringify({ name, is_public: isPublic })
-    });
-    return res.json();
+  return request("/projects", {
+    method: "POST",
+    body: JSON.stringify({ name, is_public: isPublic }),
+  });
 }
 
 export async function getPublicProjects() {
-    const res = await fetch(`${BASE}/projects/public`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request("/projects/public");
 }
 
 export async function joinPublicProject(projectId) {
-    const res = await fetch(`${BASE}/projects/${projectId}/join`, {
-        method: "POST",
-        headers: getHeaders()
-    });
-    if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Failed to join project");
-    }
-    return res.json();
+  return request(`/projects/${projectId}/join`, { method: "POST" });
 }
 
 export async function createRoom(data) {
-    const res = await fetch(`${BASE}/rooms`, {
-        method: "POST",
-        headers: getHeaders(),
-        body: JSON.stringify(data)
-    });
-    return res.json();
+  return request("/rooms", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
 }
 
 export async function deleteProject(projectId) {
-    const res = await fetch(`${BASE}/projects/${projectId}`, {
-        method: "DELETE",
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/projects/${projectId}`, { method: "DELETE" });
 }
 
 export async function toggleProjectVisibility(projectId) {
-    const res = await fetch(`${BASE}/projects/${projectId}/visibility`, {
-        method: "PATCH",
-        headers: getHeaders()
-    });
-    if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Failed to toggle visibility");
-    }
-    return res.json();
+  return request(`/projects/${projectId}/visibility`, { method: "PATCH" });
 }
 
 export async function deleteRoom(roomId) {
-    const res = await fetch(`${BASE}/rooms/${roomId}`, {
-        method: "DELETE",
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/rooms/${roomId}`, { method: "DELETE" });
 }
 
 export async function editMessage(messageId, content) {
-    const res = await fetch(`${BASE}/messages/${messageId}`, {
-        method: "PUT",
-        headers: getHeaders(),
-        body: JSON.stringify({ content })
-    });
-    if (!res.ok) throw new Error("Failed to edit message");
-    return res.json();
+  return request(`/messages/${messageId}`, {
+    method: "PUT",
+    body: JSON.stringify({ content }),
+  });
 }
 
 export async function deleteMessage(messageId) {
-    const res = await fetch(`${BASE}/messages/${messageId}`, {
-        method: "DELETE",
-        headers: getHeaders()
-    });
-    if (!res.ok) throw new Error("Failed to delete message");
-    return res.json();
+  return request(`/messages/${messageId}`, { method: "DELETE" });
 }
 
 // --- Users & Access Control ---
 
 export async function searchUsers(query) {
-    const res = await fetch(`${BASE}/users/search?q=${encodeURIComponent(query)}`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/users/search?q=${encodeURIComponent(query)}`);
 }
 
 export async function sendInvite(targetType, targetId, username) {
-    const res = await fetch(`${BASE}/invites/${targetType}/${targetId}`, {
-        method: "POST",
-        headers: getHeaders(),
-        body: JSON.stringify({ username })
-    });
-    if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Invite failed");
-    }
-    return res.json();
+  return request(`/invites/${targetType}/${targetId}`, {
+    method: "POST",
+    body: JSON.stringify({ username }),
+  });
 }
 
 export async function getInvites() {
-    const res = await fetch(`${BASE}/invites/me`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request("/invites/me");
 }
 
 export async function getIncomingRequests() {
-    const res = await fetch(`${BASE}/requests/incoming`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request("/requests/incoming");
 }
 
 export async function respondToInvite(inviteId, action) {
-    const res = await fetch(`${BASE}/invites/${inviteId}`, {
-        method: "PATCH",
-        headers: getHeaders(),
-        body: JSON.stringify({ action })
-    });
-    if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Action failed");
-    }
-    return res.json();
+  return request(`/invites/${inviteId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ action }),
+  });
 }
 
 export async function sendJoinRequest(targetType, targetId) {
-    const res = await fetch(`${BASE}/requests/${targetType}/${targetId}`, {
-        method: "POST",
-        headers: getHeaders()
-    });
-    if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Request failed");
-    }
-    return res.json();
+  return request(`/requests/${targetType}/${targetId}`, { method: "POST" });
 }
 
 export async function getRequests(targetType, targetId) {
-    const res = await fetch(`${BASE}/requests/${targetType}/${targetId}`, {
-        headers: getHeaders()
-    });
-    if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Failed to fetch requests");
-    }
-    return res.json();
+  return request(`/requests/${targetType}/${targetId}`);
 }
 
 export async function respondToRequest(requestId, action) {
-    const res = await fetch(`${BASE}/requests/${requestId}`, {
-        method: "PATCH",
-        headers: getHeaders(),
-        body: JSON.stringify({ action })
-    });
-    if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Action failed");
-    }
-    return res.json();
+  return request(`/requests/${requestId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ action }),
+  });
 }
 
 export async function getRoomMembers(roomId) {
-    const res = await fetch(`${BASE}/rooms/${roomId}/members`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/rooms/${roomId}/members`);
 }
 
 export async function getProjectMembers(projectId) {
-    const res = await fetch(`${BASE}/projects/${projectId}/members`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/projects/${projectId}/members`);
 }
 
 export async function getRoomOnline(roomId) {
-    const res = await fetch(`${BASE}/rooms/${roomId}/online`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/rooms/${roomId}/online`);
 }
 
 export async function getInviteCount() {
-    const res = await fetch(`${BASE}/invites/me/count`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request("/invites/me/count");
 }
 
 export async function getUnreadCounts(projectId) {
-    const res = await fetch(`${BASE}/rooms/${projectId}/unread`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/rooms/${projectId}/unread`);
 }
 
 export async function getAllUnreadCounts() {
-    const res = await fetch(`${BASE}/users/me/unread`, {
-        headers: getHeaders()
-    });
-    return res.json();
+  return request("/users/me/unread");
 }
 
 export async function markRoomRead(roomId) {
-    const res = await fetch(`${BASE}/rooms/${roomId}/read`, {
-        method: "POST",
-        headers: getHeaders()
-    });
-    return res.json();
+  return request(`/rooms/${roomId}/read`, { method: "POST" });
 }
 
 export async function uploadAttachment(file) {
-    const token = localStorage.getItem("token");
-    const form = new FormData();
-    form.append("file", file);
-
-    const res = await fetch(`${BASE}/uploads`, {
-        method: "POST",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: form
-    });
-    if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Failed to upload file");
-    }
-    return res.json();
+  const form = new FormData();
+  form.append("file", file);
+  return request("/uploads", {
+    method: "POST",
+    body: form,
+  });
 }

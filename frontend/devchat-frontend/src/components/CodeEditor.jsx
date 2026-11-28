@@ -1,9 +1,25 @@
-import { useEffect, useRef, useState } from "react";
-import Editor from "@monaco-editor/react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion as Motion, useReducedMotion } from "framer-motion";
+import {
+  Code2,
+  Paperclip,
+  Mic,
+  Send,
+  X,
+  Terminal,
+  Reply,
+  Pencil,
+  FileText,
+  Play,
+} from "lucide-react";
 import { sendTypingEvent } from "../services/websocket";
 import { uploadAttachment } from "../services/api";
 import { DEFAULT_LANGUAGE, getLanguageMeta, LANGUAGES, STARTER_CODE } from "../config/languages";
 import { useToast } from "./Toast";
+import { pickVariants, popoverScale } from "../utils/motion";
+
+const MonacoEditor = lazy(() => import("@monaco-editor/react"));
+const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
 const ACCEPTED_FILES = [
   "image/*",
@@ -18,8 +34,19 @@ const ACCEPTED_FILES = [
   ".xlsx",
 ].join(",");
 
-export default function CodeEditor({ onSend, roomName, editingMessage, onCancelEdit, replyingMessage, onCancelReply }) {
+export default function CodeEditor({
+  onSend,
+  roomName,
+  editingMessage,
+  onCancelEdit,
+  replyingMessage,
+  onCancelReply,
+  prefillCode,
+  onClearPrefill,
+}) {
   const toast = useToast();
+  const reduceMotion = useReducedMotion();
+
   const [text, setText] = useState("");
   const [code, setCode] = useState("");
   const [isExpanded, setIsExpanded] = useState(false);
@@ -36,6 +63,7 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [recordError, setRecordError] = useState("");
   const [recordActionLoading, setRecordActionLoading] = useState(false);
+
   const languageMeta = getLanguageMeta(language);
 
   const inputRef = useRef(null);
@@ -75,6 +103,15 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
   }, [editingMessage]);
 
   useEffect(() => {
+    if (prefillCode?.content) {
+      setIsExpanded(true);
+      setLanguage(prefillCode.language || DEFAULT_LANGUAGE);
+      setCode(prefillCode.content);
+      onClearPrefill?.();
+    }
+  }, [prefillCode, onClearPrefill]);
+
+  useEffect(() => {
     if (replyingMessage) setTimeout(() => inputRef.current?.focus(), 50);
   }, [replyingMessage]);
 
@@ -111,7 +148,7 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
     try {
       await onSend(type, content, lang, files, stdinText);
     } finally {
-      setTimeout(() => setSending(false), 450);
+      setTimeout(() => setSending(false), 300);
     }
   };
 
@@ -153,10 +190,6 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
     }
   };
 
-  const onFilesPicked = async (e) => {
-    await processFiles(e.target.files);
-  };
-
   const onDragEnter = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -185,10 +218,6 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
     await processFiles(e.dataTransfer.files);
   };
 
-  const removeAttachment = (idx) => {
-    setAttachments((prev) => prev.filter((_, i) => i !== idx));
-  };
-
   const drawVisualizer = () => {
     const canvas = visualizerCanvasRef.current;
     const analyser = analyserRef.current;
@@ -201,7 +230,6 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
     const H = canvas.height;
     const centerY = H / 2;
 
-    // Rounded bar helper
     const roundedBar = (rx, ry, rw, rh, rr) => {
       if (rh < 0.5) return;
       const cr = Math.min(rr, rw / 2, Math.abs(rh) / 2);
@@ -220,17 +248,13 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
     };
 
     ctx.clearRect(0, 0, W, H);
-
     vizFrameRef.current += 1;
-    const time = vizFrameRef.current * 0.016;
 
-    // Get frequency data
     const freq = new Uint8Array(analyser.frequencyBinCount);
     analyser.getByteFrequencyData(freq);
 
-    // Smooth interpolation for silky frame transitions
     const smooth = smoothDataRef.current;
-    const bars = 72;
+    const bars = 64;
     const step = Math.max(1, Math.floor(freq.length / bars));
 
     let avgVol = 0;
@@ -241,99 +265,22 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
     }
     avgVol /= bars;
 
-    // ── Background radial pulse that breathes with audio energy ──
-    const pulseR = W * 0.3 + avgVol * W * 0.45;
-    const bgGlow = ctx.createRadialGradient(W / 2, centerY, 0, W / 2, centerY, pulseR);
-    bgGlow.addColorStop(0, `rgba(124, 58, 237, ${(0.06 + avgVol * 0.15).toFixed(3)})`);
-    bgGlow.addColorStop(0.5, `rgba(88, 101, 242, ${(0.03 + avgVol * 0.06).toFixed(3)})`);
-    bgGlow.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = bgGlow;
-    ctx.fillRect(0, 0, W, H);
-
-    // ── Floating particles that react to volume ──
-    const particles = particlesRef.current;
-    if (avgVol > 0.12 && particles.length < 45 && Math.random() < avgVol * 0.8) {
-      particles.push({
-        x: Math.random() * W,
-        y: centerY + (Math.random() - 0.5) * H * 0.8,
-        vx: (Math.random() - 0.5) * 1.2,
-        vy: -0.2 - Math.random() * 0.6,
-        r: 0.8 + Math.random() * 2.2,
-        life: 1,
-        decay: 0.006 + Math.random() * 0.014,
-        hue: 245 + Math.random() * 60
-      });
-    }
-
-    for (let i = particles.length - 1; i >= 0; i--) {
-      const p = particles[i];
-      p.x += p.vx;
-      p.y += p.vy;
-      p.life -= p.decay;
-      if (p.life <= 0) { particles.splice(i, 1); continue; }
-      const pa = p.life * 0.55;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r * (0.5 + p.life * 0.5), 0, Math.PI * 2);
-      ctx.fillStyle = `hsla(${p.hue}, 85%, 72%, ${pa.toFixed(3)})`;
-      ctx.shadowColor = `hsla(${p.hue}, 85%, 65%, ${(pa * 0.7).toFixed(3)})`;
-      ctx.shadowBlur = 8;
-      ctx.fill();
-    }
-    ctx.shadowBlur = 0;
-
-    // ── Mirrored symmetric frequency bars ──
-    const gap = 2.5;
-    const barW = Math.max(2.2, (W - (bars - 1) * gap) / bars);
-    const maxBarH = centerY - 3;
+    const gap = 3;
+    const barW = Math.max(2.5, (W - (bars - 1) * gap) / bars);
+    const maxBarH = centerY - 4;
 
     for (let i = 0; i < bars; i++) {
       const v = smooth[i];
-      const barH = Math.max(1.5, v * maxBarH);
+      const barH = Math.max(2, v * maxBarH);
       const x = i * (barW + gap);
-
-      // Dynamic hue per bar with time-animated shift
-      const hue = 248 + (i / bars) * 55 + Math.sin(time * 0.7 + i * 0.1) * 12;
-      const sat = 78 + v * 22;
-      const lum = 56 + v * 20;
-      const alpha = 0.6 + v * 0.4;
-
-      // Intensify glow on louder bars
-      if (v > 0.18) {
-        ctx.shadowColor = `hsla(${hue}, ${sat}%, ${lum}%, ${(v * 0.55).toFixed(3)})`;
-        ctx.shadowBlur = 5 + v * 14;
-      } else {
-        ctx.shadowBlur = 0;
-      }
-
-      // Top half — bars extending upward from center
-      const gUp = ctx.createLinearGradient(x, centerY, x, centerY - barH);
-      gUp.addColorStop(0, `hsla(${hue}, ${sat}%, ${lum}%, ${alpha.toFixed(3)})`);
-      gUp.addColorStop(1, `hsla(${hue + 30}, ${sat - 10}%, ${lum + 14}%, ${(alpha * 0.45).toFixed(3)})`);
-      ctx.fillStyle = gUp;
+      ctx.fillStyle = v > 0.2 ? `rgba(59, 130, 246, ${(0.65 + v * 0.35).toFixed(2)})` : "rgba(148, 163, 184, 0.45)";
       roundedBar(x, centerY - barH, barW, barH, barW / 2);
-
-      // Bottom half — mirrored bars extending downward, slightly dimmer
-      const gDn = ctx.createLinearGradient(x, centerY, x, centerY + barH);
-      gDn.addColorStop(0, `hsla(${hue}, ${sat}%, ${lum}%, ${(alpha * 0.8).toFixed(3)})`);
-      gDn.addColorStop(1, `hsla(${hue + 30}, ${sat - 10}%, ${lum + 14}%, ${(alpha * 0.2).toFixed(3)})`);
-      ctx.fillStyle = gDn;
+      ctx.fillStyle = v > 0.2 ? `rgba(59, 130, 246, ${(0.45 + v * 0.3).toFixed(2)})` : "rgba(148, 163, 184, 0.3)";
       roundedBar(x, centerY, barW, barH, barW / 2);
     }
-    ctx.shadowBlur = 0;
 
-    // ── Glowing center line ──
-    const lineA = 0.25 + avgVol * 0.55;
-    ctx.shadowColor = `rgba(167, 139, 250, ${(lineA * 0.8).toFixed(3)})`;
-    ctx.shadowBlur = 10;
-    const lineGrad = ctx.createLinearGradient(0, 0, W, 0);
-    lineGrad.addColorStop(0, "rgba(88,101,242,0)");
-    lineGrad.addColorStop(0.12, `rgba(124,58,237,${(lineA * 0.5).toFixed(3)})`);
-    lineGrad.addColorStop(0.5, `rgba(167,139,250,${lineA.toFixed(3)})`);
-    lineGrad.addColorStop(0.88, `rgba(6,182,212,${(lineA * 0.5).toFixed(3)})`);
-    lineGrad.addColorStop(1, "rgba(6,182,212,0)");
-    ctx.fillStyle = lineGrad;
-    ctx.fillRect(0, centerY - 1, W, 2);
-    ctx.shadowBlur = 0;
+    ctx.fillStyle = `rgba(96, 165, 250, ${(0.3 + avgVol * 0.5).toFixed(2)})`;
+    ctx.fillRect(0, centerY - 0.5, W, 1);
 
     rafRef.current = requestAnimationFrame(drawVisualizer);
   };
@@ -406,8 +353,8 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
           const ext = recordedType.includes("ogg")
             ? "ogg"
             : recordedType.includes("mp4")
-              ? "m4a"
-              : "webm";
+            ? "m4a"
+            : "webm";
           const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: recordedType });
           const att = await uploadAttachment(file);
           await triggerSend("text", "", null, [att]);
@@ -447,6 +394,7 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
   };
 
   const hasTextModeContent = text.trim().length > 0 || attachments.length > 0;
+  const activeContext = editingMessage || replyingMessage;
 
   return (
     <div
@@ -456,225 +404,292 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      {recorderOpen && (
-        <div className="absolute left-0 right-0 bottom-full mb-3 z-[220]">
-          <div className="glass-strong border border-white/[0.1] rounded-2xl p-4 shadow-2xl bg-gradient-to-br from-dc-panel/90 via-dc-surface/90 to-dc-bg/90">
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-3">
-                <span className="relative w-9 h-9 rounded-full bg-accent-purple/20 border border-accent-purple/30 flex items-center justify-center">
-                  {recording && (
-                    <>
-                      <span className="absolute inset-0 rounded-full bg-accent-purple/30 animate-ping" />
-                      <span className="absolute -inset-1 rounded-full border border-accent-cyan/40" />
-                    </>
-                  )}
-                  <MicIcon className="relative z-10 w-4 h-4 text-white" />
-                </span>
-                <div>
-                  <span className="block text-white font-semibold text-sm">Voice Message</span>
-                  <span className="block text-[11px] text-text-secondary">Live listening enabled</span>
+      {/* Voice Recorder Popover */}
+      <AnimatePresence>
+        {recorderOpen && (
+          <Motion.div
+            variants={pickVariants(popoverScale, reduceMotion)}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            style={{ transformOrigin: "bottom right" }}
+            className="absolute left-0 right-0 bottom-full mb-3 z-[220]"
+          >
+            <div className="modal-panel p-4">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-lg bg-cobalt-soft border border-cobalt-border text-cobalt flex items-center justify-center relative">
+                    {recording && (
+                      <span className="w-2 h-2 rounded-full bg-signal-red animate-pulse absolute -top-0.5 -right-0.5" />
+                    )}
+                    <Mic className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <div className="text-sm font-semibold text-ink-primary">Voice Note</div>
+                    <div className="text-[11px] text-ink-muted">
+                      {recording ? "Recording audio..." : "Preparing microphone..."}
+                    </div>
+                  </div>
                 </div>
+                <span className="font-mono text-xs text-ink-primary font-medium">
+                  {String(Math.floor(recordSeconds / 60)).padStart(2, "0")}:
+                  {String(recordSeconds % 60).padStart(2, "0")}
+                </span>
               </div>
-              <span className="font-mono text-xs text-text-secondary">
-                {String(Math.floor(recordSeconds / 60)).padStart(2, "0")}:{String(recordSeconds % 60).padStart(2, "0")}
-              </span>
-            </div>
 
-            <div className="relative rounded-xl bg-black/40 border border-white/[0.06] p-2 overflow-hidden">
-              <div className="absolute inset-0 pointer-events-none">
-                <div className="absolute -inset-6 bg-accent-purple/25 blur-3xl opacity-50 animate-pulse-slow" />
-                <div className="absolute -inset-8 bg-accent-cyan/10 blur-3xl opacity-30 animate-pulse-slow" style={{ animationDelay: "1.5s" }} />
+              <div className="rounded-lg bg-well-bg border border-well-border p-2 overflow-hidden">
+                <canvas ref={visualizerCanvasRef} width={600} height={84} className="w-full h-20" />
               </div>
-              <canvas ref={visualizerCanvasRef} width={620} height={100} className="relative z-10 w-full h-24 rounded-xl" />
+
+              {recordError && <p className="text-signal-red text-xs mt-2">{recordError}</p>}
+
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => stopRecorder("cancel")}
+                  disabled={recordActionLoading}
+                  className="btn-secondary text-xs py-1.5 px-3"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stopRecorder("send")}
+                  disabled={!recording || recordActionLoading}
+                  className="btn-primary text-xs py-1.5 px-4"
+                >
+                  {recordActionLoading ? "Sending..." : "Send voice note"}
+                </button>
+              </div>
             </div>
+          </Motion.div>
+        )}
+      </AnimatePresence>
 
-            {recordError && <p className="text-rose-400 text-xs mt-2">{recordError}</p>}
-
-            <div className="mt-3 flex items-center gap-2">
+      {/* Main Composer Box */}
+      <div
+        className={`rounded-xl bg-paper-elevated border transition-colors ${
+          dragActive ? "border-cobalt ring-2 ring-cobalt/20" : "border-paper-border-hi"
+        }`}
+      >
+        <div
+          className={`accordion-grid ${activeContext ? "border-b border-paper-border" : ""}`}
+          data-open={Boolean(activeContext)}
+          inert={!activeContext}
+          aria-hidden={!activeContext}
+        >
+          <div className="accordion-inner">
+            <div className="px-3.5 py-2 bg-paper-surface rounded-t-xl flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                {editingMessage ? (
+                  <>
+                    <Pencil className="w-3.5 h-3.5 text-cobalt flex-shrink-0" />
+                    <span className="font-semibold text-ink-primary">Editing message</span>
+                  </>
+                ) : replyingMessage ? (
+                  <>
+                    <Reply className="w-3.5 h-3.5 text-cobalt flex-shrink-0" />
+                    <span className="font-semibold text-ink-primary flex-shrink-0">
+                      Replying to {replyingMessage.sender}
+                    </span>
+                    <span className="text-ink-muted truncate">{replyingMessage.content}</span>
+                  </>
+                ) : (
+                  <span aria-hidden="true">&nbsp;</span>
+                )}
+              </div>
               <button
-                onClick={() => stopRecorder("cancel")}
-                disabled={recordActionLoading}
-                className="btn-ghost px-4 py-2 text-sm"
+                type="button"
+                onClick={editingMessage ? onCancelEdit : onCancelReply}
+                className="btn-icon !w-6 !h-6"
+                aria-label="Cancel"
               >
-                Cancel
-              </button>
-              <button
-                onClick={() => stopRecorder("send")}
-                disabled={!recording || recordActionLoading}
-                className="btn-primary px-4 py-2 text-sm ml-auto"
-              >
-                {recordActionLoading ? "Sending..." : "Send Voice"}
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
         </div>
-      )}
 
-      <div className={`glass rounded-2xl flex flex-col border transition-all duration-300 ${
-        dragActive
-          ? "border-accent-cyan shadow-[0_0_0_2px_rgba(6,182,212,0.3)]"
-          : "border-white/[0.06]"
-      } ${sending ? "ring-1 ring-accent-purple/35" : ""}`}>
+        <div
+          className={`accordion-grid ${isExpanded ? "border-b border-paper-border" : ""}`}
+          data-open={isExpanded}
+          inert={!isExpanded}
+          aria-hidden={!isExpanded}
+        >
+          <div className="accordion-inner">
+            <div className="code-well rounded-none rounded-t-xl border-0 border-b border-well-border">
+                {/* Code Toolbar */}
+                <div className="px-3 py-2 bg-well-header border-b border-well-border flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {LANGUAGES.map((l) => {
+                      const active = language === l.value;
+                      return (
+                        <button
+                          type="button"
+                          key={l.value}
+                          onClick={() => handleLanguageChange(l.value)}
+                          title={l.label}
+                          className={`relative px-2 py-1 rounded font-mono text-[11px] font-medium cursor-pointer transition-colors duration-150 ${
+                            active ? "bg-cobalt text-white" : "text-well-muted hover:text-well-ink"
+                          }`}
+                        >
+                          <span>{l.short}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-        {(editingMessage || replyingMessage) && (
-          <div className="bg-dc-panel/80 rounded-t-2xl border-b border-white/[0.08] flex items-center justify-between gap-2 px-4 py-2.5">
-            <div className="flex items-center gap-2 overflow-hidden text-xs min-w-0">
-              {editingMessage ? (
-                <>
-                  <EditIcon className="w-3.5 h-3.5 text-accent-purple" />
-                  <span className="text-white font-medium flex-shrink-0">Editing message</span>
-                </>
-              ) : (
-                <>
-                  <ReplyIcon className="w-3.5 h-3.5 text-accent-purple" />
-                  <span className="text-white font-medium flex-shrink-0">Replying to {replyingMessage.sender}</span>
-                  <span className="text-text-muted truncate ml-1">{replyingMessage.content}</span>
-                </>
-              )}
-            </div>
-            <button onClick={editingMessage ? onCancelEdit : onCancelReply} className="p-1 hover:bg-white/10 rounded-full text-text-muted hover:text-white">
-              <CloseIcon className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-[11px] text-well-muted">
+                      {code.split("\n").length}L
+                    </span>
+                    <button
+                      type="button"
+                      onClick={toggleEditor}
+                      className="text-well-muted hover:text-white p-1 rounded cursor-pointer"
+                      aria-label="Collapse code editor"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
 
-        {isExpanded && (
-          <div className="animate-fade-in-down code-editor-shell">
-            <div className="code-editor-toolbar">
-              <div className="code-editor-language-row">
-                <div className="code-editor-language-pills">
-                {LANGUAGES.map((l) => (
-                  <button
-                    key={l.value}
-                    onClick={() => handleLanguageChange(l.value)}
-                    className={`code-language-pill ${language === l.value ? "active" : ""}`}
-                    title={l.label}
+                {/* Lazy Monaco Editor */}
+                <div className="border-b border-well-border">
+                  <Suspense
+                    fallback={
+                      <div className="h-[180px] bg-well-bg p-4 font-mono text-xs text-well-muted flex items-center">
+                        Loading editor...
+                      </div>
+                    }
                   >
-                    {l.icon}
+                    <MonacoEditor
+                      height="180px"
+                      language={languageMeta.monacoLang || DEFAULT_LANGUAGE}
+                      theme="vs-dark"
+                      value={code}
+                      onChange={(v) => setCode(v || "")}
+                      options={{
+                        minimap: { enabled: false },
+                        scrollBeyondLastLine: false,
+                        fontSize: 13,
+                        lineNumbers: "on",
+                        padding: { top: 10, bottom: 10 },
+                        fontFamily: "'IBM Plex Mono', monospace",
+                        renderLineHighlight: "gutter",
+                        scrollbar: { verticalScrollbarSize: 5 },
+                        overviewRulerLanes: 0,
+                        automaticLayout: true,
+                        wordWrap: "on",
+                      }}
+                    />
+                  </Suspense>
+                </div>
+
+                {/* Dynamic runtime hint + Stdin toggle */}
+                <div className="px-3 py-1.5 bg-[#15171C] flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowStdin((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded font-mono text-[11px] cursor-pointer transition-colors ${
+                      showStdin
+                        ? "bg-cobalt text-white"
+                        : "bg-white/5 text-well-muted hover:text-white"
+                    }`}
+                  >
+                    <Terminal className="w-3 h-3" />
+                    <span>stdin</span>
+                    {stdin && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
                   </button>
-                ))}
-                </div>
-                <div className="code-editor-meta">
-                  <span className="lang-badge">
-                    <span>{languageMeta.icon}</span>
-                    <span>{languageMeta.label}</span>
+                  <span className="font-mono text-[11px] text-well-muted truncate">
+                    {languageMeta.runtimeHint}
                   </span>
-                  <span className="code-editor-linecount">
-                    {code.split("\n").length} line{code.split("\n").length !== 1 ? "s" : ""}
-                  </span>
-                  <span className="code-editor-helper">Ready to run</span>
                 </div>
-              </div>
-              <button onClick={toggleEditor} className="text-text-muted hover:text-white text-xs p-1 rounded-lg hover:bg-dc-hover">
-                <CloseIcon className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="border-b border-white/[0.05]">
-              <Editor
-                height="180px"
-                language={LANGUAGES.find((item) => item.value === language)?.monacoLang || DEFAULT_LANGUAGE}
-                theme="vs-dark"
-                value={code}
-                onChange={(v) => setCode(v || "")}
-                options={{
-                  minimap: { enabled: false },
-                  scrollBeyondLastLine: false,
-                  fontSize: 13,
-                  lineNumbers: "on",
-                  padding: { top: 10, bottom: 10 },
-                  fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-                  renderLineHighlight: "gutter",
-                  scrollbar: { verticalScrollbarSize: 4 },
-                  overviewRulerLanes: 0,
-                  automaticLayout: true,
-                  wordWrap: "on",
-                }}
-              />
-            </div>
 
-            {/* Stdin input panel */}
-            <div className="code-editor-stdin-row flex items-center gap-2 px-3 py-1.5 border-b border-white/[0.05] bg-dc-panel/30">
-              <button
-                onClick={() => setShowStdin((v) => !v)}
-                className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium transition-all ${
-                  showStdin
-                    ? "bg-accent-cyan/15 text-accent-cyan border border-accent-cyan/25"
-                    : "text-text-muted hover:text-white hover:bg-dc-hover"
-                }`}
-              >
-                <TerminalIcon className="w-3 h-3" />
-                stdin
-                {stdin && <span className="w-1.5 h-1.5 rounded-full bg-accent-cyan" />}
-              </button>
-              <span className="text-[10px] text-text-muted">
-                numpy · pandas · matplotlib · requests · scipy · scikit-learn
-              </span>
-            </div>
-            {showStdin && (
-              <div className="px-3 py-2 border-b border-white/[0.05] bg-black/20 animate-fade-in-down">
-                <label className="text-[10px] text-text-muted uppercase tracking-wider font-semibold mb-1 block">
-                  Standard Input (for input() calls — one value per line)
-                </label>
-                <textarea
-                  value={stdin}
-                  onChange={(e) => setStdin(e.target.value)}
-                  placeholder={"e.g.\nAlice\n25\nhello world"}
-                  rows={3}
-                  className="w-full bg-black/30 text-xs text-accent-cyan font-mono rounded-lg px-3 py-2 border border-white/[0.06] focus:border-accent-cyan/40 focus:outline-none resize-none placeholder-text-muted/40"
-                />
+                {showStdin && (
+                  <div className="px-3 py-2 bg-[#0C0D10] border-t border-well-border">
+                    <label className="block font-mono text-[10px] text-well-muted uppercase mb-1">
+                      Standard input (one line per read)
+                    </label>
+                    <textarea
+                      value={stdin}
+                      onChange={(e) => setStdin(e.target.value)}
+                      placeholder={"Alice\n25"}
+                      rows={2}
+                      className="w-full bg-well-bg text-xs text-well-ink font-mono rounded-md px-2.5 py-1.5 border border-well-border focus:border-cobalt focus:outline-none resize-none"
+                    />
+                  </div>
+                )}
               </div>
-            )}
           </div>
-        )}
+        </div>
 
+        {/* Pending Attachment Chips */}
         {attachments.length > 0 && (
-          <div className="composer-attachments px-3 pt-2 flex flex-wrap gap-2 border-b border-white/[0.04]">
-            {attachments.map((att, idx) => (
-              <div key={`${att.url}-${idx}`} className="composer-attachment-chip flex items-center gap-2 bg-white/[0.06] border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-xs max-w-full sm:max-w-[280px]">
-                <AttachmentMiniIcon className="w-3.5 h-3.5 text-accent-cyan flex-shrink-0" />
-                <span className="truncate text-white/90">{att.file_name}</span>
-                <button onClick={() => removeAttachment(idx)} className="text-text-muted hover:text-white" title="Remove">
-                  <CloseIcon className="w-3 h-3" />
-                </button>
-              </div>
-            ))}
+          <div className="px-3 pt-2.5 flex flex-wrap gap-2 border-b border-paper-border pb-2">
+            {attachments.map((att, idx) => {
+              const isImg = att.content_type?.startsWith("image/");
+              const thumbUrl = att.url?.startsWith("/") ? `${API_BASE}${att.url}` : att.url;
+              return (
+                <div
+                  key={`${att.url}-${idx}`}
+                  className="inline-flex items-center gap-2 px-2 py-1 rounded-lg bg-paper-surface border border-paper-border text-xs max-w-[240px]"
+                >
+                  {isImg ? (
+                    <img
+                      src={thumbUrl}
+                      alt={att.file_name}
+                      className="w-5 h-5 rounded object-cover flex-shrink-0 border border-paper-border"
+                    />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 text-cobalt flex-shrink-0" />
+                  )}
+                  <span className="truncate text-ink-primary">{att.file_name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-ink-muted hover:text-ink-primary cursor-pointer"
+                    aria-label="Remove attachment"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
         {dragActive && (
           <div className="px-3 pt-2">
-            <div className="rounded-xl border border-accent-cyan/45 bg-accent-cyan/10 text-accent-cyan text-xs px-3 py-2">
-              Drop files to attach and send.
+            <div className="rounded-lg border border-cobalt-border bg-cobalt-soft text-cobalt text-xs px-3 py-1.5 font-medium">
+              Drop files to attach to message.
             </div>
           </div>
         )}
 
-        {editingMessage && (
-          <div className="px-3 pt-2 text-xs font-semibold text-accent-purple flex items-center justify-between animate-fade-in">
-            <span>Editing Message</span>
-            <button onClick={onCancelEdit} className="text-text-muted hover:text-white px-2 py-0.5 rounded hover:bg-dc-hover">Cancel</button>
-          </div>
-        )}
-
-        <div className="composer-control-row flex items-center gap-2 px-3 py-2.5">
+        {/* Composer Bottom Controls */}
+        <div className="flex items-center gap-2 px-2.5 py-2">
           <button
+            type="button"
             onClick={toggleEditor}
             title="Toggle code editor"
-            className={`composer-icon-btn flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center transition-all ${isExpanded
-              ? "bg-accent-purple/20 text-accent-purple border border-accent-purple/30"
-              : "bg-dc-hover text-text-secondary hover:text-white hover:bg-dc-active"
+            aria-label="Toggle code editor"
+            className={`btn-icon ${
+              isExpanded ? "!bg-cobalt-soft !text-cobalt !border-cobalt-border" : ""
             }`}
           >
-            <CodeIcon className="w-4 h-4" />
+            <Code2 className="w-4 h-4" />
           </button>
 
           <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
-            disabled={uploading || !!editingMessage}
-            title="Attach files"
-            className="composer-icon-btn w-8 h-8 rounded-xl bg-white/[0.06] border border-white/[0.06] text-text-secondary hover:text-accent-cyan hover:bg-accent-cyan/10 hover:border-accent-cyan/25 active:scale-95 transition-all duration-200 disabled:opacity-35"
+            disabled={uploading || Boolean(editingMessage)}
+            title="Attach file"
+            aria-label="Attach file"
+            className="btn-icon"
           >
-            <PaperclipIcon className="w-4 h-4 mx-auto" />
+            <Paperclip className="w-4 h-4" />
           </button>
 
           <input
@@ -682,7 +697,7 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
             type="file"
             multiple
             accept={ACCEPTED_FILES}
-            onChange={onFilesPicked}
+            onChange={(e) => processFiles(e.target.files)}
             className="hidden"
           />
 
@@ -691,9 +706,18 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
               ref={inputRef}
               type="text"
               value={text}
-              onChange={(e) => { setText(e.target.value); sendTypingEvent(); }}
-              placeholder={dragActive ? "Drop files to upload..." : `Message #${roomName || "channel"}`}
-              className="flex-1 bg-transparent text-sm text-text-primary placeholder-text-muted focus:outline-none"
+              onChange={(e) => {
+                setText(e.target.value);
+                sendTypingEvent();
+              }}
+              placeholder={
+                uploading
+                  ? "Uploading attachment..."
+                  : dragActive
+                  ? "Drop files here..."
+                  : `Message #${roomName || "channel"}`
+              }
+              className="flex-1 bg-transparent text-sm text-ink-primary placeholder-ink-muted focus:outline-none min-w-0"
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
@@ -702,100 +726,48 @@ export default function CodeEditor({ onSend, roomName, editingMessage, onCancelE
               }}
             />
           ) : (
-            <div className="flex-1 flex items-center gap-2 min-w-0">
-              <span className="text-xs text-text-muted font-mono inline-flex items-center gap-2 min-w-0 flex-wrap">
-                <span className="lang-badge">
-                  <span>{languageMeta.icon}</span>
-                  <span>{languageMeta.label}</span>
-                </span>
-                <span>{code.split("\n").length} line{code.split("\n").length !== 1 ? "s" : ""}</span>
+            <div className="flex-1 flex items-center gap-2 min-w-0 text-xs font-mono text-ink-muted">
+              <span className="px-2 py-0.5 rounded bg-paper-inset border border-paper-border text-ink-primary font-semibold">
+                {languageMeta.label}
               </span>
+              <span className="truncate">Press Run to execute in room</span>
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 flex-shrink-0">
-            {isExpanded ? (
-              <button
-                onClick={handleSendCode}
-                disabled={!code.trim() || uploading}
-                className="run-code-btn"
-              >
-                {sending ? "Running..." : editingMessage ? "Save" : "Run"}
-              </button>
-            ) : (
-              <>
-                {!editingMessage && !hasTextModeContent ? (
-                  <button
-                    onClick={openRecorder}
-                    disabled={uploading || recorderOpen}
-                    title="Record voice note"
-                    className="composer-send-btn w-9 h-9 rounded-full bg-gradient-to-br from-accent-purple to-accent-violet text-white shadow-lg shadow-accent-purple/30 hover:shadow-accent-purple/50 hover:scale-105 active:scale-95 transition-all duration-200 disabled:opacity-35"
-                  >
-                    <MicIcon className="w-4 h-4 mx-auto" />
-                  </button>
-                ) : (
-                  <button
-                    onClick={handleSendText}
-                    disabled={uploading || (!text.trim() && attachments.length === 0)}
-                    className="composer-send-btn w-9 h-9 rounded-full bg-gradient-to-br from-accent-purple to-accent-violet text-white shadow-lg shadow-accent-purple/30 hover:shadow-accent-purple/50 hover:scale-105 active:scale-95 transition-all duration-200 disabled:opacity-35"
-                  >
-                    <SendIcon className="w-4 h-4 mx-auto" />
-                  </button>
-                )}
-              </>
-            )}
-          </div>
+          {isExpanded ? (
+            <button
+              type="button"
+              onClick={handleSendCode}
+              disabled={!code.trim() || uploading || sending}
+              className="btn-primary py-1.5 px-3.5 text-xs flex-shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              {sending ? "Sending" : editingMessage ? "Save" : "Run"}
+            </button>
+          ) : !editingMessage && !hasTextModeContent ? (
+            <button
+              type="button"
+              onClick={openRecorder}
+              disabled={uploading || recorderOpen}
+              title="Record voice note"
+              aria-label="Record voice note"
+              className="w-8 h-8 rounded-lg bg-paper-inset border border-paper-border text-ink-primary hover:border-cobalt hover:text-cobalt flex items-center justify-center flex-shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSendText}
+              disabled={uploading || (!text.trim() && attachments.length === 0)}
+              aria-label="Send message"
+              className="btn-primary !p-0 w-8 h-8 flex-shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
     </div>
   );
-}
-
-function IconBase({ children, className = "w-4 h-4" }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      {children}
-    </svg>
-  );
-}
-
-function PaperclipIcon({ className }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="9.5" strokeWidth="1.4" opacity="0.45" />
-      <line x1="12" y1="8" x2="12" y2="16" strokeWidth="2" />
-      <line x1="8" y1="12" x2="16" y2="12" strokeWidth="2" />
-    </svg>
-  );
-}
-function TerminalIcon({ className }) {
-  return <IconBase className={className}><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></IconBase>;
-}
-function MicIcon({ className }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" fill="currentColor" opacity="0.15" stroke="currentColor" strokeWidth="1.6" />
-      <path d="M19 10v1a7 7 0 0 1-14 0v-1" stroke="currentColor" strokeWidth="1.9" />
-      <line x1="12" y1="19" x2="12" y2="22" stroke="currentColor" strokeWidth="1.9" />
-      <line x1="8" y1="22" x2="16" y2="22" stroke="currentColor" strokeWidth="1.9" />
-    </svg>
-  );
-}
-function SendIcon({ className }) {
-  return <IconBase className={className}><path d="M3 11.8 20.2 3.5 14.1 20.5 10.8 13.2 3 11.8Z" /><path d="m10.8 13.2 9.4-9.7" /></IconBase>;
-}
-function CloseIcon({ className }) {
-  return <IconBase className={className}><path d="M18 6 6 18M6 6l12 12" /></IconBase>;
-}
-function CodeIcon({ className }) {
-  return <IconBase className={className}><path d="m16 18 6-6-6-6" /><path d="m8 6-6 6 6 6" /></IconBase>;
-}
-function ReplyIcon({ className }) {
-  return <IconBase className={className}><path d="m9 17-5-5 5-5" /><path d="M4 12h10a6 6 0 0 1 6 6" /></IconBase>;
-}
-function EditIcon({ className }) {
-  return <IconBase className={className}><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z" /></IconBase>;
-}
-function AttachmentMiniIcon({ className }) {
-  return <IconBase className={className}><path d="M8 7h8" /><path d="M8 12h8" /><path d="M8 17h5" /><rect x="4" y="3.5" width="16" height="17" rx="2.2" /></IconBase>;
 }

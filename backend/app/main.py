@@ -13,8 +13,8 @@ from fastapi import FastAPI, Depends, WebSocket, WebSocketDisconnect, HTTPExcept
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import httpx
-from sqlalchemy.orm import Session
-from sqlalchemy import or_, func
+from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy import or_, func, text
 from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel
 from app.database import Base, engine, SessionLocal
@@ -269,14 +269,20 @@ def get_user_accessible_rooms_for_project(db: Session, project_id: int, user_id:
     ).all()
 
 
+BLOCKED_UPLOAD_TYPES = {"image/svg+xml", "text/html", "application/xhtml+xml"}
+
+
 def validate_upload_type(content_type: str):
     if not content_type:
         raise HTTPException(status_code=400, detail="Unable to detect file type")
-    if content_type.startswith(ALLOWED_UPLOAD_PREFIXES):
+    normalized = content_type.split(";")[0].strip().lower()
+    if normalized in BLOCKED_UPLOAD_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {normalized}")
+    if normalized.startswith(ALLOWED_UPLOAD_PREFIXES):
         return
-    if content_type in ALLOWED_DOC_TYPES:
+    if normalized in ALLOWED_DOC_TYPES:
         return
-    raise HTTPException(status_code=400, detail=f"Unsupported file type: {content_type}")
+    raise HTTPException(status_code=400, detail=f"Unsupported file type: {normalized}")
 
 
 def normalize_uploaded_file_url(url: str) -> tuple[str, Path]:
@@ -381,6 +387,7 @@ def register(
         email=user.email,
         hashed_password=hashed_password,
         gender=user.gender,
+        avatar_url=user.avatar_url,
         nickname=generate_nickname(),
     )
     db.add(new_user)
@@ -410,7 +417,18 @@ def read_users_me(current_user: models.User = Depends(get_current_user)):
 
 
 class NicknameUpdate(BaseModel):
-    nickname: str
+    nickname: Optional[str] = None
+    avatar_url: Optional[str] = None
+    gender: Optional[str] = None
+    username: Optional[str] = None
+
+
+ALLOWED_AVATAR_PREFIXES = (
+    "https://api.dicebear.com/",
+    "https://avatars.githubusercontent.com/",
+    "https://lh3.googleusercontent.com/",
+    "/uploads/",
+)
 
 
 @app.patch("/users/me", response_model=schemas.UserResponse)
@@ -419,10 +437,38 @@ def update_nickname(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    current_user.nickname = body.nickname.strip()[:60] or None
+    new_token = None
+    if body.username is not None:
+        clean_username = body.username.strip()
+        if len(clean_username) < 3 or len(clean_username) > 50 or not re.match(r"^[a-zA-Z0-9_]+$", clean_username):
+            raise HTTPException(status_code=400, detail="Username must be 3-50 characters (letters, numbers, underscores)")
+        if clean_username != current_user.username:
+            conflict = db.query(models.User.id).filter(
+                models.User.username == clean_username,
+                models.User.id != current_user.id,
+            ).first()
+            if conflict:
+                raise HTTPException(status_code=400, detail="Username already taken")
+            old_username = current_user.username
+            current_user.username = clean_username
+            db.query(models.Message).filter(models.Message.sender == old_username).update({"sender": clean_username})
+            new_token = auth.create_access_token(data={"sub": clean_username})
+
+    if body.nickname is not None:
+        current_user.nickname = body.nickname.strip()[:60] or None
+    if body.gender is not None and body.gender in {"neutral", "male", "female"}:
+        current_user.gender = body.gender
+    if body.avatar_url is not None:
+        val = body.avatar_url.strip()[:500]
+        if val and not any(val.startswith(prefix) for prefix in ALLOWED_AVATAR_PREFIXES):
+            raise HTTPException(status_code=400, detail="Invalid avatar URL")
+        current_user.avatar_url = val or None
+
     db.commit()
     db.refresh(current_user)
-    return current_user
+    response = schemas.UserResponse.model_validate(current_user)
+    response.access_token = new_token
+    return response
 
 
 # -------- OAUTH ROUTES --------
@@ -485,7 +531,7 @@ async def oauth_github_callback(
     _validate_oauth_state(state, "github")
 
     # Exchange code for access token
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(timeout=10.0) as client:
         token_resp = await client.post(
             "https://github.com/login/oauth/access_token",
             json={
@@ -555,7 +601,7 @@ async def oauth_google_callback(
 
     redirect_uri = f"{frontend_url}/oauth/callback" if frontend_url else ""
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(timeout=10.0) as client:
         # Exchange code for tokens
         token_resp = await client.post(
             "https://oauth2.googleapis.com/token",
@@ -599,9 +645,13 @@ def _oauth_upsert_user(db: Session, *, background_tasks: BackgroundTasks, provid
     ).first()
 
     if user:
-        # Update avatar if changed
+        # Update provider avatar only if user hasn't picked a custom/DiceBear avatar
         changed = False
-        if avatar_url and user.avatar_url != avatar_url:
+        is_custom_avatar = bool(user.avatar_url) and (
+            user.avatar_url.startswith("/uploads/")
+            or user.avatar_url.startswith("https://api.dicebear.com/")
+        )
+        if avatar_url and not is_custom_avatar and user.avatar_url != avatar_url:
             user.avatar_url = avatar_url
             changed = True
         normalized_email = email.strip().lower() if email else None
@@ -626,9 +676,17 @@ def _oauth_upsert_user(db: Session, *, background_tasks: BackgroundTasks, provid
         suffix += 1
         username = f"{base_username}_{suffix}"
 
+    normalized_email = email.strip().lower() if email else None
+    if normalized_email:
+        existing_email_owner = db.query(models.User.id).filter(
+            models.User.email == normalized_email
+        ).first()
+        if existing_email_owner:
+            normalized_email = None
+
     new_user = models.User(
         username=username,
-        email=email.strip().lower() if email else None,
+        email=normalized_email,
         hashed_password=None,
         gender="neutral",
         nickname=generate_nickname(),
@@ -713,6 +771,15 @@ def join_public_project(
 @app.get("/")
 def root():
     return {"status": "DevChat backend running"}
+
+
+@app.get("/health")
+def health(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        return {"status": "healthy", "database": "connected"}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
 
 # -------- UPLOADS --------
@@ -823,8 +890,9 @@ def create_room(room: schemas.RoomCreate, db: Session = Depends(get_db), current
     project = db.query(models.Project).filter(models.Project.id == room.project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only the project owner can create rooms")
+    pm = get_joined_project_membership(db, room.project_id, current_user.id)
+    if project.owner_id != current_user.id and (not pm or pm.role != "admin"):
+        raise HTTPException(status_code=403, detail="Only project admins can create rooms")
 
     db_room = models.Room(
         name=room.name,
@@ -852,13 +920,7 @@ def create_room(room: schemas.RoomCreate, db: Session = Depends(get_db), current
 @app.get("/rooms/{project_id}", response_model=list[schemas.RoomResponse])
 def list_rooms(project_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     require_project_membership(db, project_id, current_user.id)
-    return db.query(models.Room).filter(
-        models.Room.project_id == project_id,
-        or_(
-            models.Room.is_private == False,
-            models.Room.members.any(models.RoomMember.user_id == current_user.id)
-        )
-    ).all()
+    return get_user_accessible_rooms_for_project(db, project_id, current_user.id)
 
 
 @app.get("/rooms/{project_id}/unread")
@@ -873,23 +935,41 @@ def get_unread_counts(
     project_membership = require_project_membership(db, project_id, current_user.id)
     joined_at = project_membership.joined_at or datetime(2000, 1, 1, tzinfo=timezone.utc)
     accessible_rooms = get_user_accessible_rooms_for_project(db, project_id, current_user.id)
+    if not accessible_rooms:
+        return {}
+
+    room_ids = [r.id for r in accessible_rooms]
+    room_memberships = {
+        rm.room_id: rm
+        for rm in db.query(models.RoomMember).filter(
+            models.RoomMember.room_id.in_(room_ids),
+            models.RoomMember.user_id == current_user.id,
+            models.RoomMember.status == "joined",
+        ).all()
+    }
+
+    last_read_map = {
+        rid: (room_memberships[rid].last_read_at if rid in room_memberships and room_memberships[rid].last_read_at else joined_at)
+        for rid in room_ids
+    }
+    min_last_read = min(last_read_map.values())
+
+    rows = (
+        db.query(models.Message.room_id, models.Message.timestamp)
+        .filter(
+            models.Message.room_id.in_(room_ids),
+            models.Message.timestamp > min_last_read,
+            models.Message.sender != current_user.username,
+            models.Message.is_deleted == False,
+        )
+        .all()
+    )
 
     result = {}
-    for room in accessible_rooms:
-        room_membership = db.query(models.RoomMember).filter(
-            models.RoomMember.room_id == room.id,
-            models.RoomMember.user_id == current_user.id,
-            models.RoomMember.status == "joined"
-        ).first()
-        last_read = (room_membership.last_read_at if room_membership else None) or joined_at
-        count = db.query(models.Message).filter(
-            models.Message.room_id == room.id,
-            models.Message.timestamp > last_read,
-            models.Message.sender != current_user.username,  # don't count own messages
-            models.Message.is_deleted == False
-        ).count()
-        if count > 0:
-            result[str(room.id)] = count
+    for rid, ts in rows:
+        if ts > last_read_map[rid]:
+            key = str(rid)
+            result[key] = result.get(key, 0) + 1
     return result
 
 
@@ -905,29 +985,67 @@ def get_all_unread_counts(
         models.ProjectMember.user_id == current_user.id,
         models.ProjectMember.status == "joined"
     ).all()
-    
+    if not project_memberships:
+        return {"rooms": {}, "projects": {}}
+
+    pm_joined = {
+        pm.project_id: (pm.joined_at or datetime(2000, 1, 1, tzinfo=timezone.utc))
+        for pm in project_memberships
+    }
+    project_ids = list(pm_joined.keys())
+
+    accessible_rooms = db.query(models.Room).filter(
+        models.Room.project_id.in_(project_ids),
+        or_(
+            models.Room.is_private == False,
+            models.Room.members.any(
+                (models.RoomMember.user_id == current_user.id) &
+                (models.RoomMember.status == "joined")
+            )
+        )
+    ).all()
+    if not accessible_rooms:
+        return {"rooms": {}, "projects": {}}
+
+    room_to_project = {r.id: r.project_id for r in accessible_rooms}
+    room_ids = list(room_to_project.keys())
+    room_memberships = {
+        rm.room_id: rm
+        for rm in db.query(models.RoomMember).filter(
+            models.RoomMember.room_id.in_(room_ids),
+            models.RoomMember.user_id == current_user.id,
+            models.RoomMember.status == "joined",
+        ).all()
+    }
+
+    last_read_map = {
+        rid: (
+            room_memberships[rid].last_read_at
+            if rid in room_memberships and room_memberships[rid].last_read_at
+            else pm_joined[room_to_project[rid]]
+        )
+        for rid in room_ids
+    }
+    min_last_read = min(last_read_map.values())
+
+    rows = (
+        db.query(models.Message.room_id, models.Message.timestamp)
+        .filter(
+            models.Message.room_id.in_(room_ids),
+            models.Message.timestamp > min_last_read,
+            models.Message.sender != current_user.username,
+            models.Message.is_deleted == False,
+        )
+        .all()
+    )
+
     result = {"rooms": {}, "projects": {}}
-    for pm in project_memberships:
-        joined_at = pm.joined_at or datetime(2000, 1, 1, tzinfo=timezone.utc)
-        rooms = get_user_accessible_rooms_for_project(db, pm.project_id, current_user.id)
-        for room in rooms:
-            room_membership = db.query(models.RoomMember).filter(
-                models.RoomMember.room_id == room.id,
-                models.RoomMember.user_id == current_user.id,
-                models.RoomMember.status == "joined"
-            ).first()
-            last_read = (room_membership.last_read_at if room_membership else None) or joined_at
-            count = db.query(models.Message).filter(
-                models.Message.room_id == room.id,
-                models.Message.timestamp > last_read,
-                models.Message.sender != current_user.username,
-                models.Message.is_deleted == False
-            ).count()
-            if count > 0:
-                room_id = str(room.id)
-                result["rooms"][room_id] = count
-                pid_str = str(room.project_id)
-                result["projects"][pid_str] = result["projects"].get(pid_str, 0) + count
+    for rid, ts in rows:
+        if ts > last_read_map[rid]:
+            rkey = str(rid)
+            pkey = str(room_to_project[rid])
+            result["rooms"][rkey] = result["rooms"].get(rkey, 0) + 1
+            result["projects"][pkey] = result["projects"].get(pkey, 0) + 1
                 
     return result
 
@@ -991,8 +1109,9 @@ def delete_room(room_id: int, db: Session = Depends(get_db), current_user: model
         raise HTTPException(status_code=404, detail="Room not found")
     
     project = db.query(models.Project).filter(models.Project.id == room.project_id).first()
-    if not project or project.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only the project owner can delete rooms")
+    pm = get_joined_project_membership(db, room.project_id, current_user.id) if project else None
+    if not project or (project.owner_id != current_user.id and (not pm or pm.role != "admin")):
+        raise HTTPException(status_code=403, detail="Only project admins can delete rooms")
 
     cleanup_attachments_for_room(db, room_id)
         
@@ -1048,6 +1167,14 @@ def create_message(message: schemas.MessageCreate, db: Session = Depends(get_db)
         raise HTTPException(status_code=400, detail=f"Unsupported language. Must be one of: {', '.join(ALLOWED_CODE_LANGUAGES)}")
 
     require_room_access(db, message.room_id, current_user.id)
+    if message.reply_to_id is not None:
+        parent = db.query(models.Message.id).filter(
+            models.Message.id == message.reply_to_id,
+            models.Message.room_id == message.room_id,
+        ).first()
+        if not parent:
+            raise HTTPException(status_code=400, detail="Invalid reply target")
+
     db_message = models.Message(
         room_id=message.room_id,
         sender=current_user.username,
@@ -1094,7 +1221,7 @@ def create_message(message: schemas.MessageCreate, db: Session = Depends(get_db)
 
 
     return {
-        "message": jsonable_encoder(schemas.MessageResponse.from_orm(db_message)),
+        "message": jsonable_encoder(schemas.MessageResponse.model_validate(db_message)),
         "execution": execution_result
     }
 
@@ -1118,7 +1245,15 @@ def get_messages(
         models.RoomMember.status == "joined",
     ).first()
 
-    query = db.query(models.Message).filter(models.Message.room_id == room_id)
+    query = (
+        db.query(models.Message)
+        .options(
+            joinedload(models.Message.execution),
+            selectinload(models.Message.attachments),
+            joinedload(models.Message.reply_to).selectinload(models.Message.attachments),
+        )
+        .filter(models.Message.room_id == room_id)
+    )
     
     if member and member.cleared_at:
         query = query.filter(models.Message.timestamp > member.cleared_at)
@@ -1127,20 +1262,20 @@ def get_messages(
 
     response = []
     for m in messages:
-        execution = db.query(CodeExecution)\
-            .filter(CodeExecution.message_id == m.id)\
-            .first()
+        msg_dict = schemas.MessageResponse.model_validate(m).model_dump()
+        if msg_dict.get("reply_to"):
+            msg_dict["reply_to"].pop("reply_to", None)
 
-        msg_dict = schemas.MessageResponse.from_orm(m).dict()
-        
-        # Hydrate reply_to
-        if m.reply_to:
-            msg_dict["reply_to"] = schemas.MessageResponse.from_orm(m.reply_to).dict()
-            msg_dict["reply_to"].pop("reply_to", None) # Don't nest further
+        exec_obj = m.execution
+        execution = (
+            schemas.CodeExecutionResponse.model_validate(exec_obj).model_dump()
+            if exec_obj
+            else None
+        )
 
         response.append({
             "message": msg_dict,
-            "execution": execution
+            "execution": execution,
         })
 
     return response
@@ -1165,7 +1300,7 @@ async def edit_message(message_id: int, edit_data: schemas.MessageEdit, db: Sess
     # Broadcast edit to room
     await manager.broadcast(msg.room_id, {
         "type": "message_update",
-        "message": jsonable_encoder(schemas.MessageResponse.from_orm(msg))
+        "message": jsonable_encoder(schemas.MessageResponse.model_validate(msg))
     })
     
     return {"status": "success", "message": msg}
@@ -1298,36 +1433,46 @@ def invite_to_room(
 
 @app.get("/invites/me", response_model=list[schemas.InviteResponse])
 def get_my_invites(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    invites = db.query(models.Invite).filter(
-        models.Invite.invitee_id == current_user.id,
-        models.Invite.status == "pending"
-    ).all()
-    # Populate names for frontend
+    invites = (
+        db.query(models.Invite)
+        .options(joinedload(models.Invite.inviter))
+        .filter(
+            models.Invite.invitee_id == current_user.id,
+            models.Invite.status == "pending",
+        )
+        .all()
+    )
+    room_ids = [inv.target_id for inv in invites if inv.target_type == "room"]
+    project_ids = [inv.target_id for inv in invites if inv.target_type == "project"]
+    room_names = {
+        r.id: r.name
+        for r in db.query(models.Room.id, models.Room.name).filter(models.Room.id.in_(room_ids)).all()
+    } if room_ids else {}
+    project_names = {
+        p.id: p.name
+        for p in db.query(models.Project.id, models.Project.name).filter(models.Project.id.in_(project_ids)).all()
+    } if project_ids else {}
+
     for inv in invites:
         inv.inviter_name = inv.inviter.username if inv.inviter else "Unknown"
         if inv.target_type == "room":
-            room = db.query(models.Room).filter(models.Room.id == inv.target_id).first()
-            inv.target_name = room.name if room else f"Room {inv.target_id}"
+            inv.target_name = room_names.get(inv.target_id, f"Room {inv.target_id}")
         elif inv.target_type == "project":
-            proj = db.query(models.Project).filter(models.Project.id == inv.target_id).first()
-            inv.target_name = proj.name if proj else f"Project {inv.target_id}"
+            inv.target_name = project_names.get(inv.target_id, f"Project {inv.target_id}")
     return invites
 
 
 @app.get("/requests/incoming")
 def get_incoming_requests(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     """Get all pending access requests for projects/rooms the current user is admin of."""
-    # Find project IDs where user is owner
     owned_projects = db.query(models.Project.id).filter(models.Project.owner_id == current_user.id).all()
     owned_project_ids = [p[0] for p in owned_projects]
 
-    # Find room IDs in those projects
     owned_room_ids = []
     if owned_project_ids:
         owned_rooms = db.query(models.Room.id).filter(models.Room.project_id.in_(owned_project_ids)).all()
         owned_room_ids = [r[0] for r in owned_rooms]
 
-    # Fetch pending access requests for those targets
     filters = []
     if owned_project_ids:
         filters.append(
@@ -1340,20 +1485,33 @@ def get_incoming_requests(db: Session = Depends(get_db), current_user: models.Us
     if not filters:
         return []
 
-    reqs = db.query(models.AccessRequest).filter(
-        models.AccessRequest.status == "pending",
-        or_(*filters)
-    ).all()
+    reqs = (
+        db.query(models.AccessRequest)
+        .options(joinedload(models.AccessRequest.user))
+        .filter(
+            models.AccessRequest.status == "pending",
+            or_(*filters),
+        )
+        .all()
+    )
 
-    # Populate display info
+    room_ids = [r.target_id for r in reqs if r.target_type == "room"]
+    project_ids = [r.target_id for r in reqs if r.target_type == "project"]
+    room_names = {
+        rm.id: rm.name
+        for rm in db.query(models.Room.id, models.Room.name).filter(models.Room.id.in_(room_ids)).all()
+    } if room_ids else {}
+    project_names = {
+        pr.id: pr.name
+        for pr in db.query(models.Project.id, models.Project.name).filter(models.Project.id.in_(project_ids)).all()
+    } if project_ids else {}
+
     for r in reqs:
         r.username = r.user.username if r.user else "Unknown"
         if r.target_type == "room":
-            room = db.query(models.Room).filter(models.Room.id == r.target_id).first()
-            r.target_name = room.name if room else f"Room {r.target_id}"
+            r.target_name = room_names.get(r.target_id, f"Room {r.target_id}")
         elif r.target_type == "project":
-            proj = db.query(models.Project).filter(models.Project.id == r.target_id).first()
-            r.target_name = proj.name if proj else f"Project {r.target_id}"
+            r.target_name = project_names.get(r.target_id, f"Project {r.target_id}")
     return reqs
 
 
@@ -1389,6 +1547,31 @@ def get_my_invite_count(db: Session = Depends(get_db), current_user: models.User
 class InviteAction(_PydanticBaseModel):
     action: str # "accept" or "decline"
 
+def _ensure_joined_project_member(db: Session, project_id: int, user_id: int):
+    pm = db.query(models.ProjectMember).filter(
+        models.ProjectMember.project_id == project_id,
+        models.ProjectMember.user_id == user_id,
+    ).first()
+    if pm:
+        pm.status = "joined"
+    else:
+        db.add(models.ProjectMember(user_id=user_id, project_id=project_id, role="member", status="joined"))
+
+
+def _ensure_joined_room_member(db: Session, room_id: int, user_id: int):
+    room = db.query(models.Room).filter(models.Room.id == room_id).first()
+    if room:
+        _ensure_joined_project_member(db, room.project_id, user_id)
+    rm = db.query(models.RoomMember).filter(
+        models.RoomMember.room_id == room_id,
+        models.RoomMember.user_id == user_id,
+    ).first()
+    if rm:
+        rm.status = "joined"
+    else:
+        db.add(models.RoomMember(user_id=user_id, room_id=room_id, role="member", status="joined"))
+
+
 @app.patch("/invites/{invite_id}")
 def respond_to_invite(
     invite_id: int,
@@ -1407,35 +1590,9 @@ def respond_to_invite(
     if payload.action == "accept":
         invite.status = "accepted"
         if invite.target_type == "room":
-            mem = db.query(models.RoomMember).filter(
-                models.RoomMember.room_id == invite.target_id,
-                models.RoomMember.user_id == current_user.id
-            ).first()
-            if mem:
-                mem.status = "joined"
-            else:
-                new_mem = models.RoomMember(
-                    user_id=current_user.id, 
-                    room_id=invite.target_id, 
-                    role="member", 
-                    status="joined"
-                )
-                db.add(new_mem)
+            _ensure_joined_room_member(db, invite.target_id, current_user.id)
         elif invite.target_type == "project":
-            mem = db.query(models.ProjectMember).filter(
-                models.ProjectMember.project_id == invite.target_id,
-                models.ProjectMember.user_id == current_user.id
-            ).first()
-            if mem:
-                mem.status = "joined"
-            else:
-                new_mem = models.ProjectMember(
-                    user_id=current_user.id, 
-                    project_id=invite.target_id, 
-                    role="member", 
-                    status="joined"
-                )
-                db.add(new_mem)
+            _ensure_joined_project_member(db, invite.target_id, current_user.id)
                 
     elif payload.action == "decline":
         invite.status = "declined"
@@ -1633,11 +1790,9 @@ def respond_to_request(
     if action == "approve":
         req.status = "approved"
         if req.target_type == "room":
-            new_mem = models.RoomMember(user_id=req.user_id, room_id=req.target_id, role="member", status="joined")
-            db.add(new_mem)
+            _ensure_joined_room_member(db, req.target_id, req.user_id)
         else:
-            new_mem = models.ProjectMember(user_id=req.user_id, project_id=req.target_id, role="member", status="joined")
-            db.add(new_mem)
+            _ensure_joined_project_member(db, req.target_id, req.user_id)
     elif action == "deny":
         req.status = "denied"
     else:
@@ -1658,19 +1813,25 @@ def get_room_members(
         raise HTTPException(status_code=404, detail="Room not found")
     require_project_membership(db, room.project_id, current_user.id)
 
-    members = db.query(models.RoomMember).filter(
-        models.RoomMember.room_id == room_id,
-        models.RoomMember.status == "joined"
-    ).all()
+    members = (
+        db.query(models.RoomMember)
+        .options(joinedload(models.RoomMember.user))
+        .filter(
+            models.RoomMember.room_id == room_id,
+            models.RoomMember.status == "joined",
+        )
+        .all()
+    )
 
     if room.is_private:
         is_member = any(m.user_id == current_user.id for m in members)
         if not is_member:
             raise HTTPException(status_code=403, detail="Not a member of this private room")
             
-    # Map nickname to the response
     for m in members:
         m.nickname = m.user.nickname if m.user else None
+        m.gender = m.user.gender if m.user else None
+        m.avatar_url = m.user.avatar_url if m.user else None
 
     return members
 
@@ -1681,10 +1842,15 @@ def get_project_members(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    members = db.query(models.ProjectMember).filter(
-        models.ProjectMember.project_id == project_id,
-        models.ProjectMember.status == "joined"
-    ).all()
+    members = (
+        db.query(models.ProjectMember)
+        .options(joinedload(models.ProjectMember.user))
+        .filter(
+            models.ProjectMember.project_id == project_id,
+            models.ProjectMember.status == "joined",
+        )
+        .all()
+    )
     
     # Ensure requester has access
     is_member = any(m.user_id == current_user.id for m in members)
@@ -1694,7 +1860,8 @@ def get_project_members(
     for m in members:
         m.username = m.user.username if m.user else "Unknown"
         m.nickname = m.user.nickname if m.user else None
-        m.gender = m.user.gender if m.user else "other"
+        m.gender = m.user.gender if m.user else "neutral"
+        m.avatar_url = m.user.avatar_url if m.user else None
 
     return members
 
@@ -1765,6 +1932,11 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int, token: str = ""
         while True:
             data = await websocket.receive_json()
 
+            # Handle ping keepalive
+            if data.get("type") == "ping":
+                await websocket.send_json({"type": "pong"})
+                continue
+
             # Handle typing events — just broadcast, don't save
             if data.get("type") == "typing":
                 await manager.broadcast(room_id, {
@@ -1773,18 +1945,36 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int, token: str = ""
                 })
                 continue
 
+            msg_type = data.get("type")
+            content = data.get("content")
+            if msg_type not in {"text", "code"} or not isinstance(content, str):
+                continue
+            if len(content) > 20_000:
+                continue
+            language = (data.get("language") or "python") if msg_type == "code" else None
+            if msg_type == "code" and language not in ALLOWED_CODE_LANGUAGES:
+                continue
+
+            raw_attachments = data.get("attachments") or []
+            attachments = [a for a in raw_attachments if isinstance(a, dict)]
+            if not content.strip() and not attachments:
+                continue
+
+            reply_to_id = data.get("reply_to_id")
+            stdin_text = data.get("stdin") or ""
+
+            message_id = None
+            base_payload = None
+
             db = SessionLocal()
             try:
-                msg_type = data.get("type")
-                content = data.get("content")
-                if msg_type not in {"text", "code"} or not isinstance(content, str):
-                    continue
-                language = (data.get("language") or "python") if msg_type == "code" else None
-                if msg_type == "code" and language not in ALLOWED_CODE_LANGUAGES:
-                    continue
-
-                raw_attachments = data.get("attachments") or []
-                attachments = [a for a in raw_attachments if isinstance(a, dict)]
+                if reply_to_id is not None:
+                    parent_ok = db.query(models.Message.id).filter(
+                        models.Message.id == reply_to_id,
+                        models.Message.room_id == room_id,
+                    ).first()
+                    if not parent_ok:
+                        reply_to_id = None
 
                 db_message = models.Message(
                     room_id=room_id,
@@ -1792,7 +1982,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int, token: str = ""
                     type=msg_type,
                     language=language,
                     content=content,
-                    reply_to_id=data.get("reply_to_id")
+                    reply_to_id=reply_to_id,
                 )
                 db.add(db_message)
                 db.commit()
@@ -1802,71 +1992,68 @@ async def websocket_endpoint(websocket: WebSocket, room_id: int, token: str = ""
                 db.commit()
                 db.refresh(db_message)
 
-                msg_response_dict = jsonable_encoder(schemas.MessageResponse.from_orm(db_message))
+                message_id = db_message.id
+                msg_response_dict = jsonable_encoder(schemas.MessageResponse.model_validate(db_message))
                 if db_message.reply_to:
-                    msg_response_dict["reply_to"] = jsonable_encoder(schemas.MessageResponse.from_orm(db_message.reply_to))
+                    msg_response_dict["reply_to"] = jsonable_encoder(schemas.MessageResponse.model_validate(db_message.reply_to))
                     msg_response_dict["reply_to"].pop("reply_to", None)
 
-                # Always broadcast the message first
                 base_payload = {
                     "message": msg_response_dict,
                     "execution": None
                 }
+            except Exception as exc:
+                logging.exception("Error saving WebSocket message in room %s: %s", room_id, exc)
+                base_payload = None
+            finally:
+                db.close()
 
-                await manager.broadcast(room_id, base_payload)
+            if not base_payload:
+                continue
 
-                # Code execution (non-blocking via asyncio.to_thread)
-                if msg_type == "code" and language:
+            await manager.broadcast(room_id, base_payload)
 
-                    # 1. Send running state
-                    running_payload = {
-                        "message": base_payload["message"],
-                        "execution": {
-                            "status": "running"
-                        }
-                    }
-                    await manager.broadcast(room_id, running_payload)
+            # Code execution (non-blocking via asyncio.to_thread, DB session already closed)
+            if msg_type == "code" and language and message_id is not None:
+                await manager.broadcast(room_id, {
+                    "message": base_payload["message"],
+                    "execution": {"status": "running"},
+                })
 
-                    # 2. Execute code in a thread to avoid blocking the event loop
-                    stdin_text = data.get("stdin") or ""
-                    execution_result = await asyncio.to_thread(
-                        execute_code,
-                        content,
-                        language,
-                        stdin_text,
-                    )
+                execution_result = await asyncio.to_thread(
+                    execute_code,
+                    content,
+                    language,
+                    stdin_text,
+                )
 
+                exec_db = SessionLocal()
+                try:
                     exec_entry = CodeExecution(
-                        message_id=db_message.id,
+                        message_id=message_id,
                         stdout=execution_result["stdout"],
                         stderr=execution_result["stderr"],
                         status=execution_result["status"],
-                        runtime=execution_result.get("runtime")
+                        runtime=execution_result.get("runtime"),
                     )
+                    exec_db.add(exec_entry)
+                    exec_db.commit()
+                    exec_db.refresh(exec_entry)
 
-                    db.add(exec_entry)
-                    db.commit()
-                    db.refresh(exec_entry)
-
-                    # 3. Send final state
-                    final_payload = {
+                    await manager.broadcast(room_id, {
                         "message": base_payload["message"],
                         "execution": {
                             "id": exec_entry.id,
                             "stdout": exec_entry.stdout,
                             "stderr": exec_entry.stderr,
                             "status": exec_entry.status,
-                            "runtime": exec_entry.runtime
-                        }
-                    }
-
-                    await manager.broadcast(room_id, final_payload)
-
-            except Exception as exc:
-                logging.exception("Error processing WebSocket message in room %s: %s", room_id, exc)
-                # Continue the loop — don't kill the connection on a single bad message
-            finally:
-                db.close()
+                            "runtime": exec_entry.runtime,
+                        },
+                    })
+                except Exception as exc:
+                    logging.exception("Error persisting execution result in room %s: %s", room_id, exc)
+                finally:
+                    exec_db.close()
 
     except WebSocketDisconnect:
         manager.disconnect(room_id, websocket, current_user.username)

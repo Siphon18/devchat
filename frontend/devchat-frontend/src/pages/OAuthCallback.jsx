@@ -1,72 +1,71 @@
 import { useEffect, useState, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { BrandMark } from "../components/BrandMark";
-
-const apiBase = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+import { completeOAuthCallback } from "../services/api";
 
 export default function OAuthCallback() {
-    const { login } = useAuth();
-    const navigate = useNavigate();
-    const [searchParams] = useSearchParams();
-    const [error, setError] = useState("");
-    const processed = useRef(false);
+  const { login } = useAuth();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const [error, setError] = useState("");
+  const processed = useRef(false);
 
-    useEffect(() => {
-        if (processed.current) return;
+  const code = searchParams.get("code");
+  const state = searchParams.get("state");
+  const provider = localStorage.getItem("oauth_provider");
+  const missingParamsError = !code || !provider ? "Missing authorization code or provider metadata." : "";
 
-        const code = searchParams.get("code");
-        const state = searchParams.get("state");
-        const provider = localStorage.getItem("oauth_provider");
+  useEffect(() => {
+    if (processed.current || !code || !provider) return;
 
-        if (!code || !provider) {
-            setError("Missing authorization code or provider info.");
-            return;
+    processed.current = true;
+
+    (async () => {
+      try {
+        const data = await completeOAuthCallback(provider, { code, state });
+        localStorage.removeItem("oauth_provider");
+        login(data.access_token);
+        if (data.is_new) {
+          navigate("/login?onboarding=oauth", { replace: true });
+        } else {
+          navigate("/app", { replace: true });
         }
+      } catch (err) {
+        processed.current = false;
+        setError(err.message || "OAuth sign-in failed");
+      }
+    })();
+  }, [code, state, provider, login, navigate]);
 
-        processed.current = true;
+  const activeError = error || missingParamsError;
 
-        (async () => {
-            try {
-                const res = await fetch(`${apiBase}/oauth/${provider}/callback`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ code, state }),
-                });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "OAuth login failed");
-
-                localStorage.removeItem("oauth_provider");
-                login(data.access_token);
-                navigate("/app");
-            } catch (err) {
-                processed.current = false;
-                setError(err.message);
-            }
-        })();
-    }, [searchParams, login, navigate]);
-
-    return (
-        <div className="flex h-screen w-screen items-center justify-center bg-dc-bg">
-            <div className="flex flex-col items-center gap-4">
-                {error ? (
-                    <div className="text-center">
-                        <div className="text-rose-400 text-lg font-semibold mb-2">Authentication Failed</div>
-                        <p className="text-text-secondary text-sm max-w-xs">{error}</p>
-                        <button
-                            onClick={() => navigate("/login")}
-                            className="mt-4 text-accent-purple hover:text-text-accent text-sm font-semibold transition-colors"
-                        >
-                            ← Back to Login
-                        </button>
-                    </div>
-                ) : (
-                    <>
-                        <BrandMark className="h-12 w-12 animate-pulse-slow" />
-                        <div className="text-text-muted text-sm">Signing you in...</div>
-                    </>
-                )}
+  return (
+    <div className="flex h-screen w-screen items-center justify-center bg-paper-bg text-ink-primary px-4">
+      <div className="surface-elevated p-8 w-full max-w-sm text-center">
+        {activeError ? (
+          <div className="space-y-3">
+            <div className="w-10 h-10 rounded-lg bg-red-50 border border-red-200 dark:bg-red-950/40 dark:border-red-900/60 text-signal-red flex items-center justify-center mx-auto">
+              <AlertCircle className="w-5 h-5" />
             </div>
-        </div>
-    );
+            <div className="font-display text-lg font-bold">Authentication failed</div>
+            <p className="text-ink-secondary text-sm">{activeError}</p>
+            <button onClick={() => navigate("/login")} className="btn-secondary w-full mt-2">
+              <ArrowLeft className="w-4 h-4" />
+              Back to sign in
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3">
+            <BrandMark className="h-11 w-11" />
+            <div className="flex items-center gap-2 font-mono text-xs text-ink-secondary">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-cobalt" />
+              <span>Completing OAuth sign-in...</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }

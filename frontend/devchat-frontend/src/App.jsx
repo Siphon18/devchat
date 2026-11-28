@@ -1,106 +1,189 @@
-import { useState, useRef } from "react";
-import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
+import { useState, useRef, useCallback, useEffect } from "react";
+import { BrowserRouter as Router, Routes, Route, Navigate, useNavigate, useParams } from "react-router-dom";
+import { motion as Motion, useReducedMotion } from "framer-motion";
 import ChatWindow from "./components/ChatWindow";
 import RoomSidebar from "./components/RoomSidebar";
 import LoginPage from "./pages/LoginPage";
 import OAuthCallback from "./pages/OAuthCallback";
 import LandingPage from "./pages/LandingPage";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ThemeProvider } from "./context/ThemeContext";
 import { ToastProvider } from "./components/Toast";
 import { getAvatarUrl } from "./utils/avatar";
 import { BrandMark } from "./components/BrandMark";
+import { ThemeToggle } from "./components/ThemeToggle";
+import { EASE_OUT } from "./utils/motion";
 
 function ProtectedRoute({ children }) {
   const { token, loading } = useAuth();
   if (loading) return <PageLoader />;
-  if (!token) return <Navigate to="/login" />;
+  if (!token) return <Navigate to="/login" replace />;
   return children;
 }
 
 function ChatLayout() {
+  const { roomId: routeRoomId } = useParams();
+  const navigate = useNavigate();
   const [selectedRoom, setSelectedRoom] = useState(null);
   const { user } = useAuth();
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
   const sidebarRef = useRef(null);
 
-  if (!user) return <PageLoader />;
+  const handleRoomSelect = useCallback(
+    (room) => {
+      setSelectedRoom(room);
+      if (room?.id) {
+        localStorage.setItem("devchat_last_room_id", String(room.id));
+        if (String(routeRoomId || "") !== String(room.id)) {
+          navigate(`/app/room/${room.id}`, { replace: true });
+        }
+      }
+    },
+    [navigate, routeRoomId]
+  );
 
-  const handleNewMessage = (roomId, projectId) => {
-    // Only increment badge if the message is from a room NOT currently being viewed
-    // ChatWindow already filters out own messages before calling this
+  const handleNewMessage = useCallback((roomId, projectId) => {
     if (sidebarRef.current?.incrementUnread) {
       sidebarRef.current.incrementUnread(roomId, projectId);
     }
-  };
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => !prev);
+  }, []);
+
+  const closeSidebar = useCallback(() => {
+    setSidebarOpen(false);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleSidebar]);
+
+  if (!user) return <PageLoader />;
+
+  const targetRoomId = routeRoomId || (!selectedRoom ? localStorage.getItem("devchat_last_room_id") : null);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-dc-bg font-sans">
+    <div className="flex h-screen w-screen overflow-hidden bg-paper-bg text-ink-primary font-sans">
       <RoomSidebar
         ref={sidebarRef}
         isOpen={sidebarOpen}
-        onRoomSelect={setSelectedRoom}
-        onClose={() => setSidebarOpen(false)}
+        onRoomSelect={handleRoomSelect}
+        onClose={closeSidebar}
         username={user.username}
         gender={user.gender}
         activeRoomId={selectedRoom?.id}
+        requestedRoomId={targetRoomId}
       />
 
-      <main className="flex-1 flex flex-col min-w-0 bg-dc-bg relative transition-all duration-300">
+      <main className="flex-1 flex flex-col min-w-0 bg-paper-bg relative">
         {selectedRoom ? (
           <ChatWindow
             room={selectedRoom}
             user={user}
             sidebarOpen={sidebarOpen}
-            toggleSidebar={() => setSidebarOpen(!sidebarOpen)}
+            toggleSidebar={toggleSidebar}
             onNewMessage={handleNewMessage}
           />
         ) : (
-          <WelcomeScreen user={user} sidebarOpen={sidebarOpen} toggleSidebar={() => setSidebarOpen(!sidebarOpen)} />
+          <WelcomeScreen
+            user={user}
+            sidebarOpen={sidebarOpen}
+            toggleSidebar={toggleSidebar}
+            onOpenCommandPalette={() => sidebarRef.current?.openCommandPalette?.()}
+          />
         )}
       </main>
     </div>
   );
 }
 
+const WELCOME_CARDS = [
+  {
+    title: "Project channels",
+    description: "Public and private rooms for your team.",
+  },
+  {
+    title: "Code runner",
+    description: "Run Python, JS, TS, Go, Rust, Java, C, and C++ in chat.",
+  },
+  {
+    title: "Voice & files",
+    description: "Record voice notes or attach images and documents.",
+  },
+];
 
-function WelcomeScreen({ user, sidebarOpen, toggleSidebar }) {
+function WelcomeScreen({ user, sidebarOpen, toggleSidebar, onOpenCommandPalette }) {
+  const reduceMotion = useReducedMotion();
+
   return (
-    <div className="flex-1 flex flex-col relative overflow-hidden">
-      {/* Sidebar toggle */}
-      <div className="absolute top-4 left-4 z-10">
+    <div className="flex-1 flex flex-col relative overflow-hidden bg-paper-bg">
+      <div className="h-14 px-4 border-b border-paper-border flex items-center justify-between bg-paper-surface">
         <button
           onClick={toggleSidebar}
-          className="text-text-muted hover:text-white transition-colors p-2 rounded-lg hover:bg-dc-hover"
-          title={sidebarOpen ? "Close Sidebar" : "Open Sidebar"}
+          className="btn-icon"
+          title={sidebarOpen ? "Close sidebar (Ctrl+B)" : "Open sidebar (Ctrl+B)"}
+          aria-label="Toggle sidebar"
         >
-          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
             <line x1="9" y1="3" x2="9" y2="21" />
           </svg>
         </button>
-      </div>
-
-      {/* Background orbs */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="orb w-80 h-80 bg-[#5865F2] top-1/4 left-1/4 opacity-10" />
-        <div className="orb w-64 h-64 bg-[#7c3aed] bottom-1/4 right-1/4 opacity-10" style={{ animationDelay: "3s" }} />
-      </div>
-
-      {/* Welcome content */}
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center relative z-10">
-        <div className="w-24 h-24 rounded-2xl overflow-hidden border-2 border-white/10 shadow-2xl mb-6 animate-scale-in">
-          <img src={getAvatarUrl(user.username, user.gender)} alt="Avatar" className="w-full h-full object-cover" />
+        <div className="flex items-center gap-2">
+          <ThemeToggle />
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            className="font-mono text-xs text-ink-muted hover:text-ink-primary px-2.5 py-1 rounded-md border border-paper-border bg-paper-elevated cursor-pointer transition-colors"
+          >
+            Ctrl+K to switch channels
+          </button>
         </div>
-        <h2 className="text-3xl font-black text-white mb-2 animate-fade-in-up">
-          Welcome, <span className="gradient-text">{user.username}</span>!
-        </h2>
-        <p className="text-text-secondary max-w-sm animate-fade-in-up" style={{ animationDelay: "0.1s" }}>
-          Select a channel from the sidebar to start chatting, or create a new project.
-        </p>
-        <div className="flex flex-wrap justify-center gap-3 mt-8 animate-fade-in-up" style={{ animationDelay: "0.2s" }}>
-          <div className="glass rounded-xl px-4 py-2.5 text-xs text-text-secondary">⚡ Real-time chat</div>
-          <div className="glass rounded-xl px-4 py-2.5 text-xs text-text-secondary">🐍 Python execution</div>
-          <div className="glass rounded-xl px-4 py-2.5 text-xs text-text-secondary">🔒 Private rooms</div>
+      </div>
+
+      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+        <Motion.div
+          initial={reduceMotion ? { opacity: 0 } : { opacity: 0, transform: "translate3d(0, 8px, 0)" }}
+          animate={{ opacity: 1, transform: reduceMotion ? "none" : "translate3d(0, 0, 0)" }}
+          transition={{ duration: reduceMotion ? 0.16 : 0.22, ease: EASE_OUT }}
+          className="flex flex-col items-center"
+        >
+          <div className="w-20 h-20 rounded-xl overflow-hidden border border-paper-border bg-paper-surface mb-5">
+            <img src={getAvatarUrl(user.username, user.gender, user.avatar_url)} alt={user.username} className="w-full h-full object-cover" />
+          </div>
+          <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink-primary mb-2">
+            Welcome, {user.nickname || user.username}
+          </h2>
+          <p className="text-ink-secondary max-w-md text-sm leading-relaxed mb-6">
+            Pick a channel from the sidebar to start chatting, or create a new project.
+          </p>
+        </Motion.div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-xl w-full text-left">
+          {WELCOME_CARDS.map((card, idx) => (
+            <Motion.div
+              key={card.title}
+              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, transform: "translate3d(0, 8px, 0)" }}
+              animate={{ opacity: 1, transform: reduceMotion ? "none" : "translate3d(0, 0, 0)" }}
+              transition={{
+                duration: reduceMotion ? 0.16 : 0.2,
+                delay: reduceMotion ? 0 : 0.08 + idx * 0.05,
+                ease: EASE_OUT,
+              }}
+              className="surface-card p-3.5"
+            >
+              <div className="text-xs font-semibold text-ink-primary mb-1">{card.title}</div>
+              <div className="text-xs text-ink-secondary">{card.description}</div>
+            </Motion.div>
+          ))}
         </div>
       </div>
     </div>
@@ -109,18 +192,10 @@ function WelcomeScreen({ user, sidebarOpen, toggleSidebar }) {
 
 function PageLoader() {
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-dc-bg">
-      {/* Subtle background glow */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="orb w-96 h-96 bg-[#5865F2] top-1/3 left-1/3 opacity-[0.06]" />
-      </div>
-        <div className="flex flex-col items-center gap-4 relative z-10">
-        <BrandMark className="h-14 w-14 animate-pulse-slow" />
-        <div className="flex items-center gap-2">
-          <div className="typing-dot" style={{ background: '#5865F2' }}></div>
-          <div className="typing-dot" style={{ background: '#7c3aed', animationDelay: '0.15s' }}></div>
-          <div className="typing-dot" style={{ background: '#06b6d4', animationDelay: '0.3s' }}></div>
-        </div>
+    <div className="flex h-screen w-screen items-center justify-center bg-paper-bg text-ink-primary">
+      <div className="flex flex-col items-center gap-3">
+        <BrandMark className="h-11 w-11" />
+        <div className="font-mono text-xs text-ink-muted tracking-wide">Loading workspace...</div>
       </div>
     </div>
   );
@@ -128,27 +203,36 @@ function PageLoader() {
 
 function App() {
   return (
-    <AuthProvider>
-      <ToastProvider>
-        <Router>
-          <Routes>
-            <Route path="/" element={<LandingPage />} />
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/oauth/callback" element={<OAuthCallback />} />
-            <Route
-              path="/app"
-              element={
-                <ProtectedRoute>
-                  <ChatLayout />
-                </ProtectedRoute>
-              }
-            />
-            {/* Legacy redirect */}
-            <Route path="/*" element={<Navigate to="/" />} />
-          </Routes>
-        </Router>
-      </ToastProvider>
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <ToastProvider>
+          <Router>
+            <Routes>
+              <Route path="/" element={<LandingPage />} />
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/oauth/callback" element={<OAuthCallback />} />
+              <Route
+                path="/app"
+                element={
+                  <ProtectedRoute>
+                    <ChatLayout />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/app/room/:roomId"
+                element={
+                  <ProtectedRoute>
+                    <ChatLayout />
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="/*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Router>
+        </ToastProvider>
+      </AuthProvider>
+    </ThemeProvider>
   );
 }
 

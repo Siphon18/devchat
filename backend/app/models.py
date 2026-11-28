@@ -106,6 +106,7 @@ class Message(Base):
     room = relationship("Room", back_populates="messages")
     reply_to = relationship("Message", remote_side=[id])
     attachments = relationship("MessageAttachment", back_populates="message", cascade="all, delete-orphan")
+    execution = relationship("CodeExecution", uselist=False, back_populates="message", cascade="all, delete-orphan")
 
     __table_args__ = (
         # Most common query pattern: all messages for a room, ordered by time
@@ -124,7 +125,7 @@ class CodeExecution(Base):
     runtime    = Column(String(50), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
-    message = relationship("Message")
+    message = relationship("Message", back_populates="execution")
 
 
 class MessageAttachment(Base):

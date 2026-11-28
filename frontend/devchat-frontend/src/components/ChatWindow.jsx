@@ -1,171 +1,208 @@
-import { useEffect, useState, useRef } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { useEffect, useState, useRef, useCallback } from "react";
+import { AnimatePresence, motion as Motion, useReducedMotion } from "framer-motion";
+import {
+  PanelLeft,
+  Hash,
+  Lock,
+  Trash2,
+  Users,
+  Shield,
+  MessageSquare,
+} from "lucide-react";
 import { connectWebSocket, sendMessage } from "../services/websocket";
 import MessageList from "./MessageList";
 import CodeEditor from "./CodeEditor";
+import ConfirmDialog from "./ConfirmDialog";
+import { ThemeToggle } from "./ThemeToggle";
 import { useToast } from "./Toast";
-import { getMessages, clearRoomMessages, getRoomMembers, getRoomOnline, editMessage, deleteMessage, markRoomRead } from "../services/api";
-import { fade, fadeUp, scaleIn } from "../utils/motion";
+import {
+  getMessages,
+  clearRoomMessages,
+  getRoomMembers,
+  getRoomOnline,
+  editMessage,
+  deleteMessage,
+  markRoomRead,
+} from "../services/api";
+import { getAvatarUrl } from "../utils/avatar";
+import { EASE_OUT, fade } from "../utils/motion";
 
 export default function ChatWindow({ room, user, sidebarOpen, toggleSidebar, onNewMessage }) {
   const username = user?.username;
   const toast = useToast();
+  const reduceMotion = useReducedMotion();
+
   const [messages, setMessages] = useState([]);
   const [members, setMembers] = useState([]);
   const [onlineUsers, setOnlineUsers] = useState([]);
+  const [wsStatus, setWsStatus] = useState("connecting");
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState(null);
   const [clearing, setClearing] = useState(false);
+  const [deletingMsg, setDeletingMsg] = useState(false);
+  const [loadingRoom, setLoadingRoom] = useState(true);
   const [typingUsers, setTypingUsers] = useState([]);
   const [editingMessage, setEditingMessage] = useState(null);
   const [replyingMessage, setReplyingMessage] = useState(null);
-  const prevRoomId = useRef(null);
+  const [prefillCode, setPrefillCode] = useState(null);
+  const [showMembersDrawer, setShowMembersDrawer] = useState(() => window.innerWidth >= 1120);
+
   const typingTimers = useRef({});
-  const reduceMotion = useReducedMotion();
+  const scrollContainerRef = useRef(null);
 
   useEffect(() => {
-    if (!room?.id) return;
+    if (!room?.id) return undefined;
     setMessages([]);
     setMembers([]);
     setOnlineUsers([]);
     setShowClearConfirm(false);
+    setDeleteTargetId(null);
     setTypingUsers([]);
     setEditingMessage(null);
     setReplyingMessage(null);
+    setLoadingRoom(true);
+
+    let cancelled = false;
 
     async function loadRoomData() {
       try {
         const [history, mems, onlineData] = await Promise.all([
           getMessages(room.id),
           getRoomMembers(room.id),
-          getRoomOnline(room.id)
+          getRoomOnline(room.id),
         ]);
+        if (cancelled) return;
         setMessages(Array.isArray(history) ? history : []);
         setMembers(Array.isArray(mems) ? mems : []);
         setOnlineUsers(onlineData?.online || []);
       } catch (err) {
-        console.error("Failed to load room data:", err);
+        if (!cancelled) {
+          console.error("Failed to load room data:", err);
+          toast.error(err.message || "Could not load channel");
+        }
+      } finally {
+        if (!cancelled) setLoadingRoom(false);
       }
     }
     loadRoomData();
 
-    const socket = connectWebSocket(room.id, (data) => {
-      if (data.type === "presence") {
-        setOnlineUsers(data.online || []);
-        return;
-      }
-
-      // Handle typing indicator
-      if (data.type === "typing") {
-        const typer = data.username;
-        if (typer === username) return; // ignore own typing
-        setTypingUsers(prev => prev.includes(typer) ? prev : [...prev, typer]);
-        // Clear after 3s
-        if (typingTimers.current[typer]) clearTimeout(typingTimers.current[typer]);
-        typingTimers.current[typer] = setTimeout(() => {
-          setTypingUsers(prev => prev.filter(u => u !== typer));
-          delete typingTimers.current[typer];
-        }, 3000);
-        return;
-      }
-
-      // Clear typing when user sends a message
-      if (data.message?.sender) {
-        setTypingUsers(prev => prev.filter(u => u !== data.message.sender));
-      }
-
-      // Handle message update (edit)
-      if (data.type === "message_update") {
-        setMessages(prev => {
-          const idx = prev.findIndex(m => m.message?.id === data.message?.id);
-          if (idx !== -1) {
-            const updated = [...prev];
-            updated[idx] = { ...updated[idx], message: data.message };
-            return updated;
-          }
-          return prev;
-        });
-        return;
-      }
-
-      // Handle message delete
-      if (data.type === "message_delete") {
-        setMessages(prev => {
-          const idx = prev.findIndex(m => m.message?.id === data.message_id);
-          if (idx !== -1) {
-            const updated = [...prev];
-            updated[idx] = {
-              ...updated[idx],
-              message: { ...updated[idx].message, is_deleted: true, content: "" }
-            };
-            return updated;
-          }
-          return prev;
-        });
-        return;
-      }
-
-      setMessages(prev => {
-        // If it's an update to an existing message (e.g. execution output)
-        if (data.message?.id) {
-          const idx = prev.findIndex(m => m.message?.id === data.message.id);
-          if (idx !== -1) {
-            const updated = [...prev];
-            updated[idx] = data;
-            return updated;
-          }
+    const connection = connectWebSocket(
+      room.id,
+      (data) => {
+        if (data.type === "presence") {
+          setOnlineUsers(data.online || []);
+          return;
         }
-        // Deduplicate: don't append if this message ID already exists
-        if (data.message?.id && prev.some(m => m.message?.id === data.message.id)) {
-          return prev;
+
+        if (data.type === "typing") {
+          const typer = data.username;
+          if (typer === username) return;
+          setTypingUsers((prev) => (prev.includes(typer) ? prev : [...prev, typer]));
+          if (typingTimers.current[typer]) clearTimeout(typingTimers.current[typer]);
+          typingTimers.current[typer] = setTimeout(() => {
+            setTypingUsers((prev) => prev.filter((u) => u !== typer));
+            delete typingTimers.current[typer];
+          }, 3000);
+          return;
         }
-        // Otherwise it's a new message
-        return [...prev, data];
-      });
 
-      // Notify parent of new message for unread badges
-      if (onNewMessage && data.message?.sender !== username) {
-        onNewMessage(room.id, room.project_id);
-        // Mark room as read on the backend if we are actively viewing it
-        markRoomRead(room.id).catch(() => { });
-      }
-    });
+        if (data.message?.sender) {
+          setTypingUsers((prev) => prev.filter((u) => u !== data.message.sender));
+        }
 
-    prevRoomId.current = room.id;
+        if (data.type === "message_update") {
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.message?.id === data.message?.id);
+            if (idx !== -1) {
+              const updated = [...prev];
+              updated[idx] = { ...updated[idx], message: data.message };
+              return updated;
+            }
+            return prev;
+          });
+          return;
+        }
+
+        if (data.type === "message_delete") {
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.message?.id === data.message_id);
+            if (idx !== -1) {
+              const updated = [...prev];
+              updated[idx] = {
+                ...updated[idx],
+                message: { ...updated[idx].message, is_deleted: true, content: "" },
+              };
+              return updated;
+            }
+            return prev;
+          });
+          return;
+        }
+
+        setMessages((prev) => {
+          if (data.message?.id) {
+            const idx = prev.findIndex((m) => m.message?.id === data.message.id);
+            if (idx !== -1) {
+              const updated = [...prev];
+              updated[idx] = data;
+              return updated;
+            }
+          }
+          return [...prev, data];
+        });
+
+        if (onNewMessage && data.message?.sender !== username) {
+          onNewMessage(room.id, room.project_id);
+          markRoomRead(room.id).catch(() => {});
+        }
+      },
+      setWsStatus
+    );
+
     return () => {
-      socket.close();
-      // Clear all typing timers
+      cancelled = true;
+      connection.close();
       Object.values(typingTimers.current).forEach(clearTimeout);
       typingTimers.current = {};
     };
-  }, [onNewMessage, room?.id, room?.project_id, username]);
+  }, [onNewMessage, room?.id, room?.project_id, username, toast]);
 
-  const handleSend = async (type, content, language = null, attachments = [], stdinText = "") => {
-    if (editingMessage) {
-      try {
-        await editMessage(editingMessage.id, content);
-        setEditingMessage(null);
-      } catch {
-        toast.error("Failed to edit message");
+  const handleSend = useCallback(
+    async (type, content, language = null, attachments = [], stdinText = "") => {
+      if (editingMessage) {
+        try {
+          await editMessage(editingMessage.id, content);
+          setEditingMessage(null);
+        } catch (err) {
+          toast.error(err.message || "Failed to edit message");
+        }
+      } else {
+        const payload = { sender: username, type, language, content };
+        if (stdinText) payload.stdin = stdinText;
+        if (attachments?.length) payload.attachments = attachments;
+        if (replyingMessage) {
+          payload.reply_to_id = replyingMessage.id;
+          setReplyingMessage(null);
+        }
+        const ok = sendMessage(payload);
+        if (!ok) {
+          toast.error("Connection lost — reconnecting...");
+        }
       }
-    } else {
-      const payload = { sender: username, type, language, content };
-      if (stdinText) payload.stdin = stdinText;
-      if (attachments?.length) payload.attachments = attachments;
-      if (replyingMessage) {
-        payload.reply_to_id = replyingMessage.id;
-        setReplyingMessage(null);
-      }
-      sendMessage(payload);
-    }
-  };
+    },
+    [editingMessage, replyingMessage, username, toast]
+  );
 
-  const handleDeleteMessage = async (msgId) => {
-    if (confirm("Are you sure you want to delete this message for everyone?")) {
-      try {
-        await deleteMessage(msgId);
-      } catch {
-        toast.error("Failed to delete message");
-      }
+  const confirmDeleteMessage = async () => {
+    if (!deleteTargetId) return;
+    setDeletingMsg(true);
+    try {
+      await deleteMessage(deleteTargetId);
+      setDeleteTargetId(null);
+    } catch (err) {
+      toast.error(err.message || "Failed to delete message");
+    } finally {
+      setDeletingMsg(false);
     }
   };
 
@@ -175,219 +212,312 @@ export default function ChatWindow({ room, user, sidebarOpen, toggleSidebar, onN
       await clearRoomMessages(room.id);
       setMessages([]);
       setShowClearConfirm(false);
-      toast.success("Channel cleared successfully");
-    } catch {
-      toast.error("Only the room creator or an admin can clear this channel.");
+      toast.success("Channel view cleared");
+    } catch (err) {
+      toast.error(err.message || "Failed to clear channel view");
       setShowClearConfirm(false);
     } finally {
       setClearing(false);
     }
   };
 
+  const handleReuseCode = useCallback((content, language) => {
+    setPrefillCode({ content, language });
+  }, []);
+
   const roomDisplayName = room.name.toLowerCase().replace(/\s+/g, "-");
-  const totalMessages = messages.length;
-  const roomKindLabel = room.is_private ? "Private channel" : "Open channel";
+  const onlineMembers = members.filter((m) => onlineUsers.includes(m.username));
+  const offlineMembers = members.filter((m) => !onlineUsers.includes(m.username));
 
   return (
-    <div className="chat-workspace flex flex-col h-full relative bg-dc-bg">
-      <div className="chat-workspace-glow" />
-
-      {/* Header — glass panel */}
-      <motion.div
-        key={`room-header-${room.id}`}
-        className="chat-room-header flex-shrink-0 z-10"
-        variants={fadeUp}
-        initial={reduceMotion ? false : "hidden"}
-        animate="visible"
-      >
-        <div className="chat-room-header-row">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              onClick={toggleSidebar}
-              className="btn-icon"
-              title={sidebarOpen ? "Close sidebar" : "Open sidebar"}
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                <line x1="9" y1="3" x2="9" y2="21" />
-              </svg>
-            </button>
-
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xl font-light text-text-muted flex-shrink-0">
-                {room.is_private ? <LockIcon className="w-[18px] h-[18px]" /> : "#"}
-              </span>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                  <span className="font-bold text-white text-sm truncate">{roomDisplayName}</span>
-                  <span className="chat-room-chip">{roomKindLabel}</span>
-                  {room.projectName && (
-                    <span className="chat-room-chip subtle">{room.projectName}</span>
-                  )}
-                </div>
-                <div className="chat-room-subtitle">
-                  Live collaboration space with code execution, replies, and room presence.
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="chat-room-metrics">
-            <div className="chat-room-stat">
-              <span className="chat-room-stat-label">Online</span>
-              <span className="chat-room-stat-value text-accent-green">{onlineUsers.length}</span>
-            </div>
-            <div className="chat-room-stat hidden sm:flex">
-              <span className="chat-room-stat-label">Messages</span>
-              <span className="chat-room-stat-value">{totalMessages}</span>
-            </div>
-            <button
-              onClick={() => setShowClearConfirm(true)}
-              className="btn-icon hover:!text-discord-red"
-              title="Clear channel"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      </motion.div>
-
-      {/* Messages */}
-      <motion.div
-        key={`thread-${room.id}`}
-        className="chat-thread-shell flex-1 overflow-y-auto flex flex-col-reverse"
-        variants={fade}
-        initial={reduceMotion ? false : "hidden"}
-        animate="visible"
-      >
-        <div className="chat-thread-content flex flex-col justify-end min-h-full px-4 py-4">
-          {messages.length === 0 ? (
-            <EmptyState roomName={roomDisplayName} />
-          ) : (
-            <MessageList
-              messages={messages}
-              user={user}
-              members={members}
-              onlineUsers={onlineUsers}
-              onEdit={(msg) => { setEditingMessage(msg.message); setReplyingMessage(null); }}
-              onDelete={(msgId) => handleDeleteMessage(msgId)}
-              onReply={(msg) => { setReplyingMessage(msg.message); setEditingMessage(null); }}
-            />
-          )}
-        </div>
-      </motion.div>
-
-      {/* Typing indicator — bouncing dots */}
-      <div className="px-4">
-        <AnimatePresence initial={false}>
-          {typingUsers.length > 0 && (
-            <motion.div
-              className="chat-typing-bar"
-              variants={fadeUp}
-              initial={reduceMotion ? false : "hidden"}
-              animate="visible"
-              exit="exit"
-            >
-              <div className="typing-indicator">
-                <div className="typing-dot"></div>
-                <div className="typing-dot"></div>
-                <div className="typing-dot"></div>
-              </div>
-              <span className="text-xs text-text-muted">
-                <strong className="text-white/80">{typingUsers.join(", ")}</strong>
-                {typingUsers.length === 1 ? " is typing" : " are typing"}
-              </span>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* Input — glass wrapper */}
-      <div className="chat-composer-wrap px-4 pb-5 pt-3 flex-shrink-0">
-        <div className="chat-composer-shell glass-input rounded-2xl">
-          <CodeEditor
-            onSend={handleSend}
-            roomName={roomDisplayName}
-            editingMessage={editingMessage}
-            onCancelEdit={() => setEditingMessage(null)}
-            replyingMessage={replyingMessage}
-            onCancelReply={() => setReplyingMessage(null)}
-          />
-        </div>
-      </div>
-
-      {/* Clear confirmation modal — glass panel */}
-      <AnimatePresence>
-        {showClearConfirm && (
-          <motion.div
-            className="absolute inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50"
-            onClick={() => setShowClearConfirm(false)}
-            variants={fade}
-            initial={reduceMotion ? false : "hidden"}
-            animate="visible"
-            exit="exit"
+    <div className="flex flex-col h-full bg-paper-bg text-ink-primary">
+      {/* Top Workbench Header */}
+      <header className="h-14 px-4 border-b border-paper-border bg-paper-surface flex items-center justify-between gap-3 flex-shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            className="btn-icon flex-shrink-0"
+            title={sidebarOpen ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar (Ctrl+B)"}
+            aria-label="Toggle sidebar"
           >
-            <motion.div
-              className="glass-panel rounded-2xl p-6 w-[calc(100vw-3rem)] max-w-80"
-              onClick={e => e.stopPropagation()}
-              variants={scaleIn}
-              initial={reduceMotion ? false : "hidden"}
-              animate="visible"
-              exit="exit"
+            <PanelLeft className="w-4 h-4" />
+          </button>
+
+          <div className="flex items-center gap-2 min-w-0">
+            {room.is_private ? (
+              <Lock className="w-4 h-4 text-signal-amber flex-shrink-0" />
+            ) : (
+              <Hash className="w-4 h-4 text-ink-muted flex-shrink-0" />
+            )}
+            <h1 className="font-display font-bold text-sm text-ink-primary truncate">
+              {roomDisplayName}
+            </h1>
+            {room.projectName && (
+              <span className="hidden sm:inline-flex font-mono text-[11px] px-2 py-0.5 rounded bg-paper-inset border border-paper-border text-ink-secondary truncate max-w-[160px]">
+                {room.projectName}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {/* WebSocket status indicator */}
+          <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-paper-elevated border border-paper-border font-mono text-[11px] text-ink-secondary">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                wsStatus === "connected"
+                  ? "bg-signal-green"
+                  : wsStatus === "reconnecting" || wsStatus === "connecting"
+                  ? "bg-signal-amber animate-pulse"
+                  : "bg-signal-red"
+              }`}
+            />
+            <span>
+              {wsStatus === "connected"
+                ? "Connected"
+                : wsStatus === "reconnecting"
+                ? "Reconnecting"
+                : wsStatus === "connecting"
+                ? "Connecting"
+                : "Offline"}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowMembersDrawer((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono text-[11px] cursor-pointer transition-[background-color,border-color,color,transform] duration-100 ease-[cubic-bezier(0.23,1,0.32,1)] active:duration-[160ms] active:scale-[0.98] ${
+              showMembersDrawer
+                ? "bg-cobalt-soft border-cobalt-border text-cobalt"
+                : "bg-paper-elevated border-paper-border text-ink-secondary hover:text-ink-primary"
+            }`}
+            title="Toggle members panel"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>{onlineUsers.length}</span>
+          </button>
+
+          <ThemeToggle />
+
+          <button
+            type="button"
+            onClick={() => setShowClearConfirm(true)}
+            className="btn-icon hover:!text-signal-red"
+            title="Clear my channel view"
+            aria-label="Clear channel view"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Split: Thread + Collapsible Members Rail */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Chat Thread & Composer */}
+        <div className="flex-1 flex flex-col min-w-0">
+          <div
+            ref={scrollContainerRef}
+            className="flex-1 overflow-y-auto px-4 sm:px-6 pt-4 flex flex-col"
+          >
+            {loadingRoom ? (
+              <div className="space-y-4 py-4">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="flex items-start gap-3">
+                    <div className="skeleton w-8 h-8 rounded-full flex-shrink-0" />
+                    <div className="space-y-2 flex-1 max-w-md">
+                      <div className="skeleton h-3 w-28" />
+                      <div className="skeleton h-12 w-full" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center text-center py-12">
+                <div className="w-11 h-11 rounded-xl bg-paper-surface border border-paper-border text-ink-muted flex items-center justify-center mb-3">
+                  <MessageSquare className="w-5 h-5" />
+                </div>
+                <div className="font-display font-bold text-base text-ink-primary">
+                  No messages yet in #{roomDisplayName}
+                </div>
+                <p className="text-xs text-ink-muted mt-1 max-w-xs">
+                  Send a message, attach a file, record a voice note, or click the code icon to run a snippet.
+                </p>
+              </div>
+            ) : (
+              <MessageList
+                messages={messages}
+                user={user}
+                members={members}
+                onlineUsers={onlineUsers}
+                scrollContainerRef={scrollContainerRef}
+                onEdit={(msg) => {
+                  setEditingMessage(msg.message);
+                  setReplyingMessage(null);
+                }}
+                onDelete={(msgId) => setDeleteTargetId(msgId)}
+                onReply={(msg) => {
+                  setReplyingMessage(msg.message);
+                  setEditingMessage(null);
+                }}
+                onReuseCode={handleReuseCode}
+              />
+            )}
+          </div>
+
+          {/* Typing Bar */}
+          <div className="px-4 sm:px-6 min-h-[24px] flex items-center">
+            <AnimatePresence initial={false}>
+              {typingUsers.length > 0 && (
+                <Motion.div
+                  key="typing-indicator"
+                  variants={fade}
+                  initial={reduceMotion ? false : "hidden"}
+                  animate="visible"
+                  exit="exit"
+                  className="inline-flex items-center gap-2 py-1 text-xs text-ink-secondary"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                  </span>
+                  <span>
+                    <strong className="text-ink-primary font-medium">{typingUsers.join(", ")}</strong>
+                    {typingUsers.length === 1 ? " is typing" : " are typing"}
+                  </span>
+                </Motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Composer */}
+          <div className="px-4 sm:px-6 pb-4 pt-1 flex-shrink-0">
+            <CodeEditor
+              onSend={handleSend}
+              roomName={roomDisplayName}
+              editingMessage={editingMessage}
+              onCancelEdit={() => setEditingMessage(null)}
+              replyingMessage={replyingMessage}
+              onCancelReply={() => setReplyingMessage(null)}
+              prefillCode={prefillCode}
+              onClearPrefill={() => setPrefillCode(null)}
+            />
+          </div>
+        </div>
+
+        {/* Right Presence / Members Drawer */}
+        {showMembersDrawer && (
+          <aside
+            aria-label="Channel members"
+            className="hidden md:flex flex-col w-60 bg-paper-surface border-l border-paper-border overflow-hidden flex-shrink-0"
+          >
+            <Motion.div
+              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, transform: "translate3d(8px, 0, 0)" }}
+              animate={{ opacity: 1, transform: reduceMotion ? "none" : "translate3d(0, 0, 0)" }}
+              transition={{ duration: 0.16, ease: EASE_OUT }}
+              className="w-60 flex flex-col h-full"
             >
-            <div className="w-12 h-12 rounded-xl bg-discord-red/10 border border-discord-red/15 flex items-center justify-center mx-auto mb-4">
-              <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#da373c" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-              </svg>
-            </div>
-            <h3 className="text-white font-bold text-center mb-1">Clear Channel</h3>
-            <p className="text-text-secondary text-sm text-center mb-5">
-              All messages in <strong>#{roomDisplayName}</strong> will be permanently deleted.
-            </p>
-            <div className="flex gap-3">
-              <button
-                onClick={() => setShowClearConfirm(false)}
-                className="btn-ghost flex-1 py-2.5 text-sm"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleClear}
-                disabled={clearing}
-                className="flex-1 py-2.5 text-sm rounded-xl font-semibold bg-discord-red hover:bg-discord-red/80 text-white transition-all disabled:opacity-60"
-              >
-                {clearing ? "Clearing..." : "Clear"}
-              </button>
-            </div>
-            </motion.div>
-          </motion.div>
+              <div className="px-4 py-3 border-b border-paper-border flex items-center justify-between">
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  Members ({members.length})
+                </span>
+                <span className="font-mono text-[11px] text-signal-green font-medium">
+                  {onlineUsers.length} online
+                </span>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 space-y-4">
+                {onlineMembers.length > 0 && (
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-ink-muted mb-1.5 px-1">
+                      Online — {onlineMembers.length}
+                    </div>
+                    <div className="space-y-1">
+                      {onlineMembers.map((m) => (
+                        <MemberRow key={m.user_id} member={m} online />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {offlineMembers.length > 0 && (
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-ink-muted mb-1.5 px-1">
+                      Offline — {offlineMembers.length}
+                    </div>
+                    <div className="space-y-1">
+                      {offlineMembers.map((m) => (
+                        <MemberRow key={m.user_id} member={m} online={false} />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {members.length === 0 && (
+                  <div className="text-xs text-ink-muted px-1">
+                    Members will appear here as they join.
+                  </div>
+                )}
+              </div>
+            </Motion.div>
+          </aside>
         )}
-      </AnimatePresence>
+      </div>
+
+      {/* Confirm Clear View */}
+      <ConfirmDialog
+        open={showClearConfirm}
+        onClose={() => setShowClearConfirm(false)}
+        onConfirm={handleClear}
+        loading={clearing}
+        title="Clear channel view?"
+        description={`Earlier messages in #${roomDisplayName} will be hidden from your view. Other members will still see history.`}
+        confirmLabel="Clear view"
+        danger={false}
+      />
+
+      {/* Confirm Delete Message */}
+      <ConfirmDialog
+        open={Boolean(deleteTargetId)}
+        onClose={() => setDeleteTargetId(null)}
+        onConfirm={confirmDeleteMessage}
+        loading={deletingMsg}
+        title="Delete message?"
+        description="This message and any attached files will be permanently deleted for everyone in the channel."
+        confirmLabel="Delete"
+        danger
+      />
     </div>
   );
 }
 
-function EmptyState({ roomName }) {
+function MemberRow({ member, online }) {
   return (
-    <div className="empty-state flex-1 animate-fade-in-up">
-      <div className="empty-state-icon">
-        #
+    <div
+      className={`flex items-center gap-2.5 px-2 py-1.5 rounded-lg ${
+        online ? "text-ink-primary" : "text-ink-muted opacity-75"
+      }`}
+    >
+      <div className="relative flex-shrink-0">
+        <img
+          src={getAvatarUrl(member.username, member.gender, member.avatar_url)}
+          alt={member.username}
+          className="w-7 h-7 rounded-full border border-paper-border bg-paper-elevated object-cover"
+        />
+        <span
+          className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-paper-surface ${
+            online ? "bg-signal-green" : "bg-paper-border-hi"
+          }`}
+        />
       </div>
-      <div className="empty-state-title">Welcome to #{roomName}</div>
-      <div className="empty-state-desc">
-        This is the very beginning of the channel. Start the conversation!
+      <div className="min-w-0 flex-1">
+        <div className="text-xs font-medium truncate flex items-center gap-1">
+          <span className="truncate">{member.nickname || member.username}</span>
+          {member.role === "admin" && <Shield className="w-3 h-3 text-cobalt flex-shrink-0" />}
+        </div>
+        <div className="font-mono text-[10px] text-ink-muted truncate">@{member.username}</div>
       </div>
     </div>
-  );
-}
-
-function LockIcon({ className = "w-4 h-4" }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="4" y="11" width="16" height="9" rx="2" />
-      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
-    </svg>
   );
 }

@@ -1,738 +1,1048 @@
-import { useEffect, useState, useRef, forwardRef, useImperativeHandle } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { useEffect, useState, useRef, forwardRef, useImperativeHandle, useCallback } from "react";
+import { AnimatePresence, motion as Motion, useReducedMotion } from "framer-motion";
 import {
-    getProjects, getRooms, createProject, createRoom,
-    deleteProject, deleteRoom, getRoomMembers, getProjectMembers, sendJoinRequest, getInviteCount, getUnreadCounts, markRoomRead, getAllUnreadCounts, toggleProjectVisibility
+  Plus,
+  Compass,
+  FolderPlus,
+  ChevronRight,
+  Hash,
+  Lock,
+  Globe,
+  Users,
+  Inbox,
+  Settings,
+  LogOut,
+  Trash2,
+  UserCheck,
+  Search,
+  Check,
+  X,
+} from "lucide-react";
+import {
+  getProjects,
+  getRooms,
+  createProject,
+  createRoom,
+  deleteProject,
+  deleteRoom,
+  getRoomMembers,
+  getProjectMembers,
+  sendJoinRequest,
+  getInviteCount,
+  getUnreadCounts,
+  markRoomRead,
+  getAllUnreadCounts,
+  toggleProjectVisibility,
+  updateUserProfile,
+  uploadAttachment,
 } from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import { getAvatarUrl } from "../utils/avatar";
-
+import { getAvatarUrl, getPresetSeed } from "../utils/avatar";
+import { AvatarPicker } from "./AvatarPicker";
 import InboxModal from "./InboxModal";
 import DirectoryModal from "./DirectoryModal";
 import ManageMembersModal from "./ManageMembersModal";
 import SearchProjectsModal from "./SearchProjectsModal";
+import CommandPalette from "./CommandPalette";
+import ConfirmDialog from "./ConfirmDialog";
+import Modal from "./Modal";
+import { ThemeToggle } from "./ThemeToggle";
 import { useToast } from "./Toast";
-import { fade, fadeUp, slideDown } from "../utils/motion";
+import { fade, pickVariants, popoverScale } from "../utils/motion";
 
-function getStableDiscriminator(username) {
-    const key = `devchat_disc_${username}`;
-    let disc = localStorage.getItem(key);
-    if (!disc) {
-        disc = String(Math.floor(Math.random() * 9000) + 1000);
-        localStorage.setItem(key, disc);
+const RoomSidebar = forwardRef(function RoomSidebar(
+  { isOpen, onRoomSelect, onClose, username, gender, activeRoomId, requestedRoomId },
+  ref
+) {
+  const [projects, setProjects] = useState([]);
+  const [rooms, setRooms] = useState({});
+  const [expandedProject, setExpandedProject] = useState(null);
+  const [isCreatingProject, setIsCreatingProject] = useState(false);
+  const [isCreatingRoom, setIsCreatingRoom] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newRoomName, setNewRoomName] = useState("");
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [isProjectPublic, setIsProjectPublic] = useState(false);
+  const [contextMenu, setContextMenu] = useState(null);
+  const [inviteCount, setInviteCount] = useState(0);
+  const [unreadCounts, setUnreadCounts] = useState({});
+  const [projectUnreadCounts, setProjectUnreadCounts] = useState({});
+
+  // Modal & dialog states
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showInbox, setShowInbox] = useState(false);
+  const [showDirectory, setShowDirectory] = useState(false);
+  const [showSearchProjects, setShowSearchProjects] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [manageTarget, setManageTarget] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const { user, setUser, logout } = useAuth();
+  const toast = useToast();
+  const reduceMotion = useReducedMotion();
+  const activeRoomIdRef = useRef(activeRoomId);
+  const didResolveInitialRoom = useRef(false);
+  const projectInputRef = useRef(null);
+
+  useEffect(() => {
+    activeRoomIdRef.current = activeRoomId;
+  }, [activeRoomId]);
+
+  useEffect(() => {
+    if (!isCreatingProject) return undefined;
+    const id = requestAnimationFrame(() => projectInputRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [isCreatingProject]);
+
+  const loadProjects = useCallback(async () => {
+    try {
+      const data = await getProjects();
+      if (Array.isArray(data)) {
+        setProjects(data);
+        return data;
+      }
+    } catch (e) {
+      console.error(e);
     }
-    return disc;
-}
+    return [];
+  }, []);
 
-const RoomSidebar = forwardRef(function RoomSidebar({ isOpen, onRoomSelect, onClose, username, gender, activeRoomId }, ref) {
-    const [projects, setProjects] = useState([]);
-    const [rooms, setRooms] = useState({});
-    const [expandedProject, setExpandedProject] = useState(null);
-    const [isCreatingProject, setIsCreatingProject] = useState(false);
-    const [isCreatingRoom, setIsCreatingRoom] = useState(false);
-    const [newProjectName, setNewProjectName] = useState("");
-    const [newRoomName, setNewRoomName] = useState("");
-    const [isPrivate, setIsPrivate] = useState(false);
-    const [isProjectPublic, setIsProjectPublic] = useState(false);
-    const [contextMenu, setContextMenu] = useState(null);
-    const [selectedRoomId, setSelectedRoomId] = useState(null);
-    const [inviteCount, setInviteCount] = useState(0);
-    const [unreadCounts, setUnreadCounts] = useState({}); // { roomId: count }
-    const [projectUnreadCounts, setProjectUnreadCounts] = useState({}); // { projectId: count }
+  useEffect(() => {
+    loadProjects();
+    const closeMenu = () => setContextMenu(null);
+    document.addEventListener("click", closeMenu);
+    return () => document.removeEventListener("click", closeMenu);
+  }, [loadProjects]);
 
-    // Modal states
-    const [showProfileModal, setShowProfileModal] = useState(false);
-    const [showInbox, setShowInbox] = useState(false);
-    const [showDirectory, setShowDirectory] = useState(false);
-    const [showSearchProjects, setShowSearchProjects] = useState(false);
-    const [manageTarget, setManageTarget] = useState(null); // { type: 'room'|'project', id, name }
-
-    const { user, setUser, logout } = useAuth();
-    const toast = useToast();
-    const sidebarRef = useRef(null);
-    const reduceMotion = useReducedMotion();
-
-    async function loadProjects() {
-        try {
-            const data = await getProjects();
-            if (Array.isArray(data)) setProjects(data);
-        } catch (e) { console.error(e); }
-    }
-
-    useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        loadProjects();
-        const handler = () => setContextMenu(null);
-        document.addEventListener("click", handler);
-        return () => document.removeEventListener("click", handler);
-    }, [activeRoomId]);
-
-    // Poll invite count and unread counts every 30s
-    useEffect(() => {
-        const fetchGlobalData = async () => {
-            try {
-                const [inviteData, unreadData] = await Promise.all([
-                    getInviteCount(),
-                    getAllUnreadCounts()
-                ]);
-                setInviteCount(inviteData?.count || 0);
-
-                if (unreadData && unreadData.rooms) {
-                    console.log("Global unread data received:", unreadData);
-
-                    // CRITICAL FIX: Never show unread badges for the room we are actively staring at.
-                    if (activeRoomId) {
-                        delete unreadData.rooms[activeRoomId];
-                        delete unreadData.rooms[String(activeRoomId)];
-                    }
-
-                    setUnreadCounts(unreadData.rooms);
-                    setProjectUnreadCounts(unreadData.projects || {});
-                } else {
-                    console.error("Failed to fetch global unread data:", unreadData);
-                }
-            } catch (e) {
-                console.error("fetchGlobalData error:", e);
-            }
-        };
-        fetchGlobalData();
-        const interval = setInterval(fetchGlobalData, 30000); // 30 seconds to reduce DB load
-        return () => clearInterval(interval);
-    }, [activeRoomId]);
-
-    useImperativeHandle(ref, () => ({
-        incrementUnread: (roomId, projectId) => {
-            if (activeRoomId !== roomId) {
-                setUnreadCounts(prev => ({
-                    ...prev,
-                    [roomId]: (prev[roomId] || 0) + 1
-                }));
-                if (projectId) {
-                    setProjectUnreadCounts(prev => ({
-                        ...prev,
-                        [projectId]: (prev[projectId] || 0) + 1
-                    }));
-                }
-            }
-        }
-    }));
-
-    const toggleProject = async (projectId) => {
-        if (expandedProject === projectId) { setExpandedProject(null); return; }
-        setExpandedProject(projectId);
-        if (!rooms[projectId]) {
-            try {
-                const r = await getRooms(projectId);
-                if (Array.isArray(r)) setRooms(p => ({ ...p, [projectId]: r }));
-            } catch (e) { console.error(e); }
-        }
-        // Fetch unread counts when expanding
-        try {
-            const counts = await getUnreadCounts(projectId);
-            if (counts && typeof counts === 'object') {
-                setUnreadCounts(prev => ({ ...prev, ...counts }));
-            }
-        } catch { /* silent */ }
-        setIsCreatingRoom(false);
-    };
-
-    const handleCreateProject = async () => {
-        if (!newProjectName.trim()) return;
-        try {
-            const result = await createProject(newProjectName, isProjectPublic);
-            if (result.detail) {
-                console.error("Create project error:", result.detail);
-                toast.error("Error: " + result.detail);
-                return;
-            }
-            setNewProjectName(""); setIsCreatingProject(false); setIsProjectPublic(false);
-            await loadProjects();
-            toast.success("Project created");
-        } catch (err) {
-            console.error("Create project failed:", err);
-            toast.error("Failed to create project: " + err.message);
-        }
-    };
-
-    const handleCreateRoom = async (projectId) => {
-        if (!newRoomName.trim()) return;
-        await createRoom({ name: newRoomName, project_id: projectId, is_private: isPrivate });
-        setNewRoomName(""); setIsPrivate(false); setIsCreatingRoom(false);
-        const updated = await getRooms(projectId);
-        if (Array.isArray(updated)) setRooms(p => ({ ...p, [projectId]: updated }));
-    };
-
-    const handleContextMenu = (e, type, item) => {
+  // Global Ctrl/Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setContextMenu({ x: e.clientX, y: e.clientY, type, id: item.id, name: item.name, projectId: item.project_id, is_public: item.is_public, owner_id: item.owner_id });
+        setShowCommandPalette((prev) => !prev);
+      }
     };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
-    const handleToggleVisibility = async () => {
-        if (!contextMenu || contextMenu.type !== "project") return;
-        const targetProject = projects.find(p => p.id === contextMenu.id);
-        if (!targetProject || !user || targetProject.owner_id !== user.id) {
-            toast.error("Only the project admin can change visibility.");
-            setContextMenu(null);
-            return;
-        }
-        try {
-            await toggleProjectVisibility(contextMenu.id);
-            await loadProjects();
-            toast.success("Project visibility updated");
-        } catch (e) {
-            toast.error(`Failed: ${e.message}`);
-        }
-        setContextMenu(null);
-    };
-
-    const handleDelete = async () => {
-        if (!contextMenu) return;
-
-        const targetProject = projects.find(p => p.id === (contextMenu.type === "project" ? contextMenu.id : contextMenu.projectId));
-        if (targetProject && user && targetProject.owner_id !== user.id) {
-            toast.error("Only the project admin can delete projects/channels.");
-            setContextMenu(null);
-            return;
-        }
-
-        if (contextMenu.type === "project") {
-            if (window.confirm(`Delete project "${contextMenu.name}"?`)) {
-                await deleteProject(contextMenu.id);
-                await loadProjects();
-                if (expandedProject === contextMenu.id) setExpandedProject(null);
-                toast.success("Project deleted");
+  // Load rooms for all projects when Command Palette opens
+  useEffect(() => {
+    if (!showCommandPalette || projects.length === 0) return;
+    projects.forEach((p) => {
+      if (!rooms[p.id]) {
+        getRooms(p.id)
+          .then((list) => {
+            if (Array.isArray(list)) {
+              setRooms((prev) => ({ ...prev, [p.id]: list }));
             }
-        } else {
-            if (window.confirm(`Delete channel "#${contextMenu.name}"?`)) {
-                await deleteRoom(contextMenu.id);
-                const updated = await getRooms(contextMenu.projectId);
-                setRooms(p => ({ ...p, [contextMenu.projectId]: updated }));
-                toast.success("Channel deleted");
-            }
-        }
-        setContextMenu(null);
-    };
+          })
+          .catch(() => {});
+      }
+    });
+  }, [showCommandPalette, projects, rooms]);
 
-    const handleRoomSelect = async (room, projectName) => {
-        if (room.is_private) {
-            // First try to select it. If the backend returns 403 on getting messages, it will be handled.
-            // But we don't have a pre-check here. ChatWindow handles the fetch failure.
-            // Ideally we also provide a "Request Join" button if it fails.
-        }
-        setSelectedRoomId(room.id);
-        onRoomSelect({ ...room, projectName });
-        // Close sidebar on mobile after selecting a room
-        if (window.innerWidth < 768) onClose?.();
-        // Mark room as read and clear its badge
+  // Resolve requestedRoomId (deep-link or last visited room) once projects arrive
+  useEffect(() => {
+    if (didResolveInitialRoom.current || !requestedRoomId || activeRoomId || projects.length === 0) {
+      return;
+    }
+    didResolveInitialRoom.current = true;
+    (async () => {
+      for (const proj of projects) {
         try {
-            await markRoomRead(room.id);
-            setUnreadCounts(prev => { const n = { ...prev }; delete n[String(room.id)]; return n; });
-            if (room.project_id) {
-                // Since we don't return the exact decrement immediately, re-fetching global counts logic is handled via fast updates,
-                // but we can locally decrement the project count
-                setProjectUnreadCounts(prev => {
-                    const diff = unreadCounts[room.id] || 0;
-                    const result = { ...prev };
-                    if (result[room.project_id]) {
-                        result[room.project_id] = Math.max(0, result[room.project_id] - diff);
-                    }
-                    return result;
-                });
+          const list = rooms[proj.id] || (await getRooms(proj.id));
+          if (Array.isArray(list)) {
+            setRooms((prev) => ({ ...prev, [proj.id]: list }));
+            const found = list.find((r) => String(r.id) === String(requestedRoomId));
+            if (found) {
+              setExpandedProject(proj.id);
+              onRoomSelect({ ...found, projectName: proj.name });
+              return;
             }
-        } catch { /* silent */ }
-    };
-
-    const handleRequestJoin = async () => {
-        if (!contextMenu) return;
-        try {
-            await sendJoinRequest(contextMenu.type, contextMenu.id);
-            toast.success(`Join request sent for ${contextMenu.type} ${contextMenu.name}`);
-        } catch (e) {
-            toast.error(`Failed: ${e.message}`);
+          }
+        } catch {
+          // ignore
         }
-        setContextMenu(null);
+      }
+    })();
+  }, [requestedRoomId, activeRoomId, projects, rooms, onRoomSelect]);
+
+  // Poll invite count & unread counts
+  useEffect(() => {
+    const fetchGlobalData = async () => {
+      try {
+        const [inviteData, unreadData] = await Promise.all([
+          getInviteCount(),
+          getAllUnreadCounts(),
+        ]);
+        setInviteCount(inviteData?.count || 0);
+        if (unreadData && unreadData.rooms) {
+          const currentActive = activeRoomIdRef.current;
+          if (currentActive) {
+            delete unreadData.rooms[currentActive];
+            delete unreadData.rooms[String(currentActive)];
+          }
+          setUnreadCounts(unreadData.rooms);
+          setProjectUnreadCounts(unreadData.projects || {});
+        }
+      } catch (e) {
+        console.error("fetchGlobalData error:", e);
+      }
     };
+    fetchGlobalData();
+    const interval = setInterval(fetchGlobalData, 30000);
+    return () => clearInterval(interval);
+  }, []);
 
-    return (
-        <>
-            {/* Mobile overlay backdrop */}
-            <AnimatePresence initial={false}>
-            {isOpen && (
-                <motion.div
-                    className="fixed inset-0 bg-black/50 z-30 md:hidden"
-                    onClick={() => onClose?.()}
-                    variants={fade}
-                    initial={reduceMotion ? false : "hidden"}
-                    animate="visible"
-                    exit="exit"
-                />
-            )}
-            </AnimatePresence>
-            <motion.aside
-                ref={sidebarRef}
-                className={`
-          sidebar-shell flex flex-col h-full bg-dc-sidebar border-r border-white/[0.05]
-          transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden
-          md:relative fixed inset-y-0 left-0 z-40
-          ${isOpen ? "w-72 opacity-100" : "w-0 opacity-0 border-none"}
-        `}
-                initial={false}
-                animate={isOpen ? { x: 0, opacity: 1 } : { x: -12, opacity: 0 }}
-                transition={reduceMotion ? { duration: 0.01 } : { duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            >
-                {/* Header */}
-                <div className="sidebar-header px-4 py-3 flex-shrink-0 min-w-[18rem] space-y-3">
-                    <div className="flex items-center justify-between">
-                        <div>
-                            <h2 className="font-bold text-sm text-white tracking-wide uppercase">Projects</h2>
-                            <p className="text-[11px] text-text-muted mt-1">Rooms, presence, and unread activity at a glance.</p>
-                        </div>
-                        <button
-                            onClick={() => setIsCreatingProject(!isCreatingProject)}
-                            className="w-7 h-7 rounded-lg bg-dc-hover hover:bg-dc-active flex items-center justify-center text-text-secondary hover:text-white transition-all"
-                            title="New Project"
-                        >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-                                <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-                            </svg>
-                        </button>
-                    </div>
+  useImperativeHandle(ref, () => ({
+    incrementUnread: (roomId, projectId) => {
+      if (String(activeRoomIdRef.current) !== String(roomId)) {
+        setUnreadCounts((prev) => ({
+          ...prev,
+          [roomId]: (prev[roomId] || 0) + 1,
+        }));
+        if (projectId) {
+          setProjectUnreadCounts((prev) => ({
+            ...prev,
+            [projectId]: (prev[projectId] || 0) + 1,
+          }));
+        }
+      }
+    },
+    openCommandPalette: () => setShowCommandPalette(true),
+  }));
 
-                    <button
-                        onClick={() => setShowSearchProjects(true)}
-                        className="sidebar-explore-btn w-full flex items-center justify-center gap-2 py-1.5 px-3 rounded-lg text-xs font-medium"
-                    >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                        Explore Projects
-                    </button>
-                </div>
+  const toggleProject = async (projectId) => {
+    if (expandedProject === projectId) {
+      setExpandedProject(null);
+      return;
+    }
+    setExpandedProject(projectId);
+    if (!rooms[projectId]) {
+      try {
+        const r = await getRooms(projectId);
+        if (Array.isArray(r)) setRooms((p) => ({ ...p, [projectId]: r }));
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    try {
+      const counts = await getUnreadCounts(projectId);
+      if (counts && typeof counts === "object") {
+        setUnreadCounts((prev) => ({ ...prev, ...counts }));
+      }
+    } catch {
+      // silent
+    }
+    setIsCreatingRoom(false);
+  };
 
-                {/* Project creator */}
-                {isCreatingProject && (
-                    <div className="px-3 py-2 border-b border-white/[0.05] animate-fade-in-down min-w-[18rem]">
-                        <div className="flex flex-col gap-2 glass rounded-xl px-3 py-2 border border-accent-purple/30">
-                            <div className="flex items-center gap-2">
-                                <span className="text-accent-purple text-sm">📁</span>
-                                <input
-                                    autoFocus
-                                    className="flex-1 bg-transparent text-sm text-white placeholder-text-muted focus:outline-none"
-                                    placeholder="Project name..."
-                                    value={newProjectName}
-                                    onChange={e => setNewProjectName(e.target.value)}
-                                    onKeyDown={e => {
-                                        if (e.key === "Enter") handleCreateProject();
-                                        if (e.key === "Escape") setIsCreatingProject(false);
-                                    }}
-                                />
-                            </div>
-                            <div className="flex items-center justify-between text-xs text-text-secondary border-t border-white/[0.05] pt-1.5 mt-1">
-                                <span className="flex items-center gap-1.5 cursor-pointer hover:text-white transition-colors" onClick={() => setIsProjectPublic(!isProjectPublic)}>
-                                    <div className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${isProjectPublic ? 'bg-accent-purple border-accent-purple' : 'border-white/20'}`}>
-                                        {isProjectPublic && <svg viewBox="0 0 14 14" fill="none" className="w-2.5 h-2.5 text-white"><path d="M3 7.5L5.5 10L11 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-                                    </div>
-                                    Public Project
-                                </span>
-                                <span className="text-[10px] text-text-muted">↵ to create</span>
-                            </div>
-                        </div>
-                    </div>
-                )}
-                {/* Projects list */}
-                <div className="flex-1 overflow-y-auto py-2 space-y-0.5 min-w-[18rem]">
-                    {projects.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center h-48 text-center px-6 text-text-muted">
-                            <div className="w-14 h-14 rounded-2xl glass flex items-center justify-center text-2xl mb-4">📂</div>
-                            <p className="text-sm font-medium mb-3 text-text-secondary">No projects yet</p>
-                            <button
-                                onClick={() => setIsCreatingProject(true)}
-                                className="btn-primary text-xs px-4 py-2"
-                            >
-                                Create Project
-                            </button>
-                        </div>
-                    ) : (
-                        projects.map(p => (
-                            <ProjectItem
-                                key={p.id}
-                                project={p}
-                                isExpanded={expandedProject === p.id}
-                                rooms={rooms[p.id] || []}
-                                isCreatingRoom={isCreatingRoom === p.id}
-                                newRoomName={newRoomName}
-                                isPrivate={isPrivate}
-                                selectedRoomId={selectedRoomId}
-                                onToggle={() => toggleProject(p.id)}
-                                onCreateRoomToggle={() => {
-                                    if (p.owner_id !== user?.id) {
-                                        toast.error("Only the project admin can create new channels.");
-                                        return;
-                                    }
-                                    setIsCreatingRoom(isCreatingRoom === p.id ? false : p.id)
-                                }}
-                                onRoomNameChange={v => setNewRoomName(v)}
-                                onPrivateToggle={() => setIsPrivate(!isPrivate)}
-                                onCreateRoom={() => handleCreateRoom(p.id)}
-                                onCancelRoom={() => setIsCreatingRoom(false)}
-                                onRoomSelect={(room) => handleRoomSelect(room, p.name)}
-                                onContextMenu={handleContextMenu}
-                                unreadCounts={unreadCounts}
-                                projectUnreadCount={projectUnreadCounts[p.id] || 0}
-                            />
-                        ))
-                    )}
-                </div>
+  const handleCreateProject = async () => {
+    if (!newProjectName.trim()) return;
+    try {
+      const created = await createProject(newProjectName.trim(), isProjectPublic);
+      setNewProjectName("");
+      setIsCreatingProject(false);
+      setIsProjectPublic(false);
+      await loadProjects();
+      if (created?.id) setExpandedProject(created.id);
+      toast.success("Project created");
+    } catch (err) {
+      toast.error(err.message || "Failed to create project");
+    }
+  };
 
-                {/* User area */}
-                <div className="flex-shrink-0 p-3 border-t border-white/[0.05] min-w-[18rem]">
-                    <div className="sidebar-user-card flex items-center gap-3 rounded-xl px-3 py-2.5 group">
-                        <div className="relative flex-shrink-0">
-                            <div className="w-9 h-9 rounded-full overflow-hidden border border-white/10">
-                                <img src={getAvatarUrl(username, gender)} alt="avatar" className="w-full h-full object-cover" />
-                            </div>
-                            <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 bg-accent-green rounded-full border-2 border-dc-sidebar" />
-                        </div>
-                        <div className="flex-1 min-w-0 pr-2">
-                            <div className="text-sm font-semibold text-white truncate">{user?.nickname || username}</div>
-                            <div className="text-xs text-text-muted">#{getStableDiscriminator(username)}</div>
-                        </div>
+  const handleCreateRoom = async (projectId) => {
+    if (!newRoomName.trim()) return;
+    try {
+      await createRoom({ name: newRoomName.trim(), project_id: projectId, is_private: isPrivate });
+      setNewRoomName("");
+      setIsPrivate(false);
+      setIsCreatingRoom(false);
+      const updated = await getRooms(projectId);
+      if (Array.isArray(updated)) setRooms((p) => ({ ...p, [projectId]: updated }));
+      toast.success("Channel created");
+    } catch (err) {
+      toast.error(err.message || "Failed to create channel");
+    }
+  };
 
-                        {/* Quick Actions */}
-                        <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
-                            <button
-                                onClick={() => setShowDirectory(true)}
-                                className="text-text-muted hover:text-white p-1.5 rounded-lg hover:bg-dc-hover transition-all"
-                                title="User Directory"
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                                </svg>
-                            </button>
+  const handleContextMenu = (e, type, item) => {
+    e.preventDefault();
+    const menuWidth = 224;
+    const menuHeight = 200;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
+    const originY = e.clientY > window.innerHeight - menuHeight - 8 ? "bottom" : "top";
+    const originX = e.clientX > window.innerWidth - menuWidth - 8 ? "right" : "left";
+    setContextMenu({
+      x,
+      y,
+      origin: `${originY} ${originX}`,
+      type,
+      id: item.id,
+      name: item.name,
+      projectId: item.project_id,
+      is_public: item.is_public,
+      owner_id: item.owner_id,
+    });
+  };
 
-                            <button
-                                onClick={() => setShowInbox(true)}
-                                className="relative text-text-muted hover:text-white p-1.5 rounded-lg hover:bg-dc-hover transition-all"
-                                title="Inbox (Invites)"
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
-                                </svg>
-                                {inviteCount > 0 && (
-                                    <span className="absolute -top-1 -right-1 w-4 h-4 bg-discord-red rounded-full text-[9px] font-bold text-white flex items-center justify-center animate-pulse">
-                                        {inviteCount}
-                                    </span>
-                                )}
-                            </button>
+  const handleToggleVisibility = async () => {
+    if (!contextMenu || contextMenu.type !== "project") return;
+    const targetProject = projects.find((p) => p.id === contextMenu.id);
+    if (!targetProject || !user || targetProject.owner_id !== user.id) {
+      toast.error("Only the project owner can change visibility.");
+      setContextMenu(null);
+      return;
+    }
+    try {
+      await toggleProjectVisibility(contextMenu.id);
+      await loadProjects();
+      toast.success("Project visibility updated");
+    } catch (e) {
+      toast.error(e.message);
+    }
+    setContextMenu(null);
+  };
 
-                            <button
-                                onClick={() => setShowProfileModal(true)}
-                                className="text-text-muted hover:text-white p-1.5 rounded-lg hover:bg-dc-hover transition-all"
-                                title="Profile Settings"
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                                </svg>
-                            </button>
+  const requestDeleteFromMenu = () => {
+    if (!contextMenu) return;
+    const projectId = contextMenu.type === "project" ? contextMenu.id : contextMenu.projectId;
+    const targetProject = projects.find((p) => p.id === projectId);
+    if (targetProject && user && targetProject.owner_id !== user.id) {
+      toast.error("Only the project owner can delete projects or channels.");
+      setContextMenu(null);
+      return;
+    }
+    setDeleteTarget(contextMenu);
+    setContextMenu(null);
+  };
 
-                            <button
-                                onClick={logout}
-                                className="text-text-muted hover:text-discord-red p-1.5 rounded-lg hover:bg-discord-red/10 transition-all"
-                                title="Log Out"
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" />
-                                </svg>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </motion.aside>
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.type === "project") {
+        await deleteProject(deleteTarget.id);
+        await loadProjects();
+        if (expandedProject === deleteTarget.id) setExpandedProject(null);
+        toast.success("Project deleted");
+      } else {
+        await deleteRoom(deleteTarget.id);
+        const updated = await getRooms(deleteTarget.projectId);
+        if (Array.isArray(updated)) {
+          setRooms((p) => ({ ...p, [deleteTarget.projectId]: updated }));
+        }
+        toast.success("Channel deleted");
+      }
+      setDeleteTarget(null);
+    } catch (e) {
+      toast.error(e.message || "Delete failed");
+    } finally {
+      setDeleting(false);
+    }
+  };
 
-            {showInbox && <InboxModal onClose={() => setShowInbox(false)} onChange={async () => { await loadProjects(); const data = await getInviteCount(); setInviteCount(data.count || 0); }} />}
-            {showDirectory && <DirectoryModal onClose={() => setShowDirectory(false)} />}
-            {showSearchProjects && <SearchProjectsModal onClose={() => setShowSearchProjects(false)} onJoin={loadProjects} />}
-            {manageTarget && (
-                <ManageMembersModal
-                    targetType={manageTarget.type}
-                    targetId={manageTarget.id}
-                    title={manageTarget.name}
-                    getMembers={(id) => manageTarget.type === "room" ? getRoomMembers(id) : getProjectMembers(id)}
-                    onClose={() => setManageTarget(null)}
-                />
-            )}
+  const handleRoomSelect = useCallback(
+    async (room, projectName) => {
+      onRoomSelect({ ...room, projectName });
+      if (window.innerWidth < 768) onClose?.();
+      try {
+        await markRoomRead(room.id);
+        setUnreadCounts((prev) => {
+          const next = { ...prev };
+          delete next[String(room.id)];
+          return next;
+        });
+        if (room.project_id) {
+          setProjectUnreadCounts((prev) => {
+            const diff = unreadCounts[room.id] || unreadCounts[String(room.id)] || 0;
+            const next = { ...prev };
+            if (next[room.project_id]) {
+              next[room.project_id] = Math.max(0, next[room.project_id] - diff);
+            }
+            return next;
+          });
+        }
+      } catch {
+        // silent
+      }
+    },
+    [onRoomSelect, onClose, unreadCounts]
+  );
 
-            {/* Profile Settings Modal */}
-            {showProfileModal && (
-                <ProfileSettingsModal
-                    user={user}
-                    onClose={() => setShowProfileModal(false)}
-                    onUpdate={(newUser) => setUser(newUser)}
-                />
-            )}
+  const handleRequestJoin = async () => {
+    if (!contextMenu) return;
+    try {
+      await sendJoinRequest(contextMenu.type, contextMenu.id);
+      toast.success(`Join request sent for ${contextMenu.name}`);
+    } catch (e) {
+      toast.error(e.message);
+    }
+    setContextMenu(null);
+  };
 
-            {/* Context Menu */}
-            {contextMenu && (
-                <div
-                    className="fixed glass-strong rounded-xl shadow-2xl z-[100] py-1.5 w-56 animate-scale-in border border-white/[0.08]"
-                    style={{ top: contextMenu.y, left: contextMenu.x }}
-                    onClick={e => e.stopPropagation()}
+  return (
+    <>
+      {/* Mobile overlay backdrop */}
+      <AnimatePresence initial={false}>
+        {isOpen && (
+          <Motion.div
+            className="fixed inset-0 bg-[#141518]/40 z-30 md:hidden"
+            onClick={() => onClose?.()}
+            variants={pickVariants(fade, reduceMotion)}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+          />
+        )}
+      </AnimatePresence>
+
+      <aside
+        aria-label="Projects and channels"
+        inert={!isOpen}
+        className={`flex-shrink-0 flex flex-col h-full w-72 bg-paper-surface border-r border-paper-border overflow-hidden fixed inset-y-0 left-0 z-40 ${
+          reduceMotion ? "" : "transition-transform duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]"
+        } ${
+          isOpen
+            ? "[transform:translate3d(0,0,0)] md:relative"
+            : "[transform:translate3d(-100%,0,0)] pointer-events-none md:hidden"
+        }`}
+      >
+        <div className="w-72 flex flex-col h-full">
+          {/* Header */}
+          <div className="px-4 py-3.5 border-b border-paper-border space-y-2.5 flex-shrink-0">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-display font-bold text-sm text-ink-primary tracking-tight">
+                  Projects
+                </h2>
+                <p className="text-[11px] text-ink-muted">Channels and members</p>
+              </div>
+              <div className="flex items-center gap-1">
+                <ThemeToggle />
+                <button
+                  type="button"
+                  onClick={() => setIsCreatingProject((v) => !v)}
+                  className="btn-icon"
+                  title="New project"
+                  aria-label="Create project"
                 >
-                    <button
-                        onClick={() => { setManageTarget({ type: contextMenu.type, id: contextMenu.id, name: contextMenu.name }); setContextMenu(null); }}
-                        className="w-full text-left px-3 py-2 text-sm text-text-secondary hover:bg-dc-hover hover:text-white transition-colors flex items-center gap-2.5"
-                    >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-                        Manage Members
-                    </button>
-                    <button
-                        onClick={handleRequestJoin}
-                        className="w-full text-left px-3 py-2 text-sm text-text-secondary hover:bg-dc-hover hover:text-white transition-colors flex items-center gap-2.5"
-                    >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3" /></svg>
-                        Request to Join
-                    </button>
-                    {contextMenu.type === "project" && user && (() => {
-                        const proj = projects.find(p => p.id === contextMenu.id);
-                        return proj && proj.owner_id === user.id;
-                    })() && (
-                        <button
-                            onClick={handleToggleVisibility}
-                            className="w-full text-left px-3 py-2 text-sm text-text-secondary hover:bg-dc-hover hover:text-white transition-colors flex items-center gap-2.5"
-                        >
-                            {contextMenu.is_public ? (
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                            ) : (
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
-                            )}
-                            {contextMenu.is_public ? "Make Private" : "Make Public"}
-                        </button>
-                    )}
-                    <div className="h-px bg-white/[0.05] mx-2 my-1" />
-                    <button
-                        onClick={handleDelete}
-                        className="w-full text-left px-3 py-2 text-sm text-discord-red hover:bg-discord-red/15 transition-colors flex items-center gap-2.5"
-                    >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <polyline points="3 6 5 6 21 6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                        </svg>
-                        Delete {contextMenu.type === "project" ? "Project" : "Channel"}
-                    </button>
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowCommandPalette(true)}
+                className="flex-1 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-paper-elevated border border-paper-border text-xs text-ink-muted hover:text-ink-primary hover:border-paper-border-hi cursor-pointer transition-[background-color,border-color,color,transform] duration-100 ease-[cubic-bezier(0.23,1,0.32,1)] active:duration-[160ms] active:scale-[0.98]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Jump...</span>
+                </span>
+                <kbd className="font-mono text-[10px] px-1 rounded bg-paper-inset border border-paper-border">
+                  Ctrl+K
+                </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSearchProjects(true)}
+                className="px-2.5 py-1.5 rounded-lg bg-paper-elevated border border-paper-border text-xs font-medium text-ink-secondary hover:text-ink-primary hover:border-paper-border-hi cursor-pointer transition-[background-color,border-color,color,transform] duration-100 ease-[cubic-bezier(0.23,1,0.32,1)] active:duration-[160ms] active:scale-[0.98] inline-flex items-center gap-1"
+                title="Explore public projects"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>Explore</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Inline Project Creator */}
+          <div
+            className={`accordion-grid bg-paper-elevated ${
+              isCreatingProject ? "border-b border-paper-border" : ""
+            }`}
+            data-open={isCreatingProject}
+            inert={!isCreatingProject}
+            aria-hidden={!isCreatingProject}
+          >
+            <div className="accordion-inner">
+              <div className="p-3 space-y-2">
+                <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-cobalt bg-paper-surface">
+                  <FolderPlus className="w-3.5 h-3.5 text-cobalt flex-shrink-0" />
+                  <input
+                    ref={projectInputRef}
+                    className="flex-1 bg-transparent text-xs text-ink-primary placeholder-ink-muted focus:outline-none"
+                    placeholder="Project name..."
+                    value={newProjectName}
+                    onChange={(e) => setNewProjectName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleCreateProject();
+                      if (e.key === "Escape") setIsCreatingProject(false);
+                    }}
+                  />
                 </div>
+                <div className="flex items-center justify-between text-xs text-ink-secondary">
+                  <button
+                    type="button"
+                    onClick={() => setIsProjectPublic((v) => !v)}
+                    className="inline-flex items-center gap-1.5 cursor-pointer hover:text-ink-primary"
+                  >
+                    <span
+                      className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                        isProjectPublic ? "bg-cobalt border-cobalt text-white" : "border-paper-border-hi bg-paper-elevated"
+                      }`}
+                    >
+                      {isProjectPublic && <Check className="w-2.5 h-2.5" />}
+                    </span>
+                    <span>Public project</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCreateProject}
+                    className="font-mono text-[11px] font-semibold text-cobalt hover:underline cursor-pointer"
+                  >
+                    Create
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Projects list */}
+          <div className="flex-1 overflow-y-auto py-2.5 px-2 space-y-1">
+            {projects.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-48 text-center px-4">
+                <div className="w-10 h-10 rounded-lg bg-paper-inset border border-paper-border text-ink-muted flex items-center justify-center mb-3">
+                  <FolderPlus className="w-4 h-4" />
+                </div>
+                <p className="text-xs font-semibold text-ink-primary mb-1">No projects yet</p>
+                <p className="text-[11px] text-ink-muted mb-3">Create a workspace or explore public ones.</p>
+                <button
+                  type="button"
+                  onClick={() => setIsCreatingProject(true)}
+                  className="btn-primary text-xs py-1.5 px-3"
+                >
+                  New project
+                </button>
+              </div>
+            ) : (
+              projects.map((p) => (
+                <ProjectItem
+                  key={p.id}
+                  project={p}
+                  isExpanded={expandedProject === p.id}
+                  rooms={rooms[p.id] || []}
+                  isCreatingRoom={isCreatingRoom === p.id}
+                  newRoomName={newRoomName}
+                  isPrivate={isPrivate}
+                  activeRoomId={activeRoomId}
+                  onToggle={() => toggleProject(p.id)}
+                  onCreateRoomToggle={() => {
+                    if (p.owner_id !== user?.id) {
+                      toast.error("Only the project owner can create new channels.");
+                      return;
+                    }
+                    setIsCreatingRoom(isCreatingRoom === p.id ? false : p.id);
+                  }}
+                  onRoomNameChange={(v) => setNewRoomName(v)}
+                  onPrivateToggle={() => setIsPrivate((v) => !v)}
+                  onCreateRoom={() => handleCreateRoom(p.id)}
+                  onCancelRoom={() => setIsCreatingRoom(false)}
+                  onRoomSelect={(room) => handleRoomSelect(room, p.name)}
+                  onContextMenu={handleContextMenu}
+                  unreadCounts={unreadCounts}
+                  projectUnreadCount={projectUnreadCounts[p.id] || 0}
+                />
+              ))
             )}
-        </>
-    );
+          </div>
+
+          {/* Footer User Bar */}
+          <div className="flex-shrink-0 p-2.5 border-t border-paper-border bg-paper-elevated">
+            <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-paper-surface border border-paper-border">
+              <div className="relative flex-shrink-0">
+                <img
+                  src={getAvatarUrl(username, gender, user?.avatar_url)}
+                  alt={username}
+                  className="w-8 h-8 rounded-full border border-paper-border bg-paper-elevated object-cover"
+                />
+                <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-signal-green border-2 border-paper-surface" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-semibold text-ink-primary truncate">
+                  {user?.nickname || username}
+                </div>
+                <div className="font-mono text-[10px] text-ink-muted truncate">@{username}</div>
+              </div>
+
+              <div className="flex items-center gap-0.5 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowDirectory(true)}
+                  className="btn-icon !w-7 !h-7"
+                  title="User directory"
+                  aria-label="User directory"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowInbox(true)}
+                  className="btn-icon !w-7 !h-7 relative"
+                  title="Inbox & requests"
+                  aria-label="Inbox"
+                >
+                  <Inbox className="w-3.5 h-3.5" />
+                  {inviteCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-cobalt text-white font-mono text-[9px] font-bold flex items-center justify-center">
+                      {inviteCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowProfileModal(true)}
+                  className="btn-icon !w-7 !h-7"
+                  title="Profile settings"
+                  aria-label="Profile settings"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={logout}
+                  className="btn-icon !w-7 !h-7 hover:!text-signal-red"
+                  title="Sign out"
+                  aria-label="Sign out"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Modals */}
+      {showInbox && (
+        <InboxModal
+          onClose={() => setShowInbox(false)}
+          onChange={async () => {
+            await loadProjects();
+            const data = await getInviteCount().catch(() => ({ count: 0 }));
+            setInviteCount(data?.count || 0);
+          }}
+        />
+      )}
+      {showDirectory && <DirectoryModal onClose={() => setShowDirectory(false)} />}
+      {showSearchProjects && (
+        <SearchProjectsModal onClose={() => setShowSearchProjects(false)} onJoin={loadProjects} />
+      )}
+      {manageTarget && (
+        <ManageMembersModal
+          targetType={manageTarget.type}
+          targetId={manageTarget.id}
+          title={manageTarget.name}
+          getMembers={(id) => (manageTarget.type === "room" ? getRoomMembers(id) : getProjectMembers(id))}
+          onClose={() => setManageTarget(null)}
+        />
+      )}
+      {showProfileModal && (
+        <ProfileSettingsModal
+          user={user}
+          onClose={() => setShowProfileModal(false)}
+          onUpdate={(updated) => setUser(updated)}
+        />
+      )}
+
+      <CommandPalette
+        open={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        projects={projects}
+        roomsByProject={rooms}
+        onSelectRoom={handleRoomSelect}
+        onOpenExplore={() => setShowSearchProjects(true)}
+        onOpenDirectory={() => setShowDirectory(true)}
+        onOpenInbox={() => setShowInbox(true)}
+        onOpenProfile={() => setShowProfileModal(true)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+        loading={deleting}
+        title={`Delete ${deleteTarget?.type === "project" ? "project" : "channel"}?`}
+        description={`"${deleteTarget?.name || ""}" and all of its messages and attachments will be permanently removed.`}
+        confirmLabel="Delete"
+      />
+
+      {/* Viewport-clamped Context Menu */}
+      <AnimatePresence>
+        {contextMenu && (
+          <Motion.div
+            variants={pickVariants(popoverScale, reduceMotion)}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            style={{
+              top: contextMenu.y,
+              left: contextMenu.x,
+              transformOrigin: contextMenu.origin || "top left",
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed modal-panel w-56 z-[180] py-1.5"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setManageTarget({
+                  type: contextMenu.type,
+                  id: contextMenu.id,
+                  name: contextMenu.name,
+                });
+                setContextMenu(null);
+              }}
+              className="w-full text-left px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-paper-inset hover:text-ink-primary flex items-center gap-2 cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5" />
+              Manage members
+            </button>
+
+            <button
+              type="button"
+              onClick={handleRequestJoin}
+              className="w-full text-left px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-paper-inset hover:text-ink-primary flex items-center gap-2 cursor-pointer"
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              Request to join
+            </button>
+
+            {contextMenu.type === "project" &&
+              user &&
+              projects.find((p) => p.id === contextMenu.id)?.owner_id === user.id && (
+                <button
+                  type="button"
+                  onClick={handleToggleVisibility}
+                  className="w-full text-left px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-paper-inset hover:text-ink-primary flex items-center gap-2 cursor-pointer"
+                >
+                  {contextMenu.is_public ? (
+                    <Lock className="w-3.5 h-3.5" />
+                  ) : (
+                    <Globe className="w-3.5 h-3.5" />
+                  )}
+                  {contextMenu.is_public ? "Make private" : "Make public"}
+                </button>
+              )}
+
+            <div className="h-px bg-paper-border my-1 mx-2" />
+
+            <button
+              type="button"
+              onClick={requestDeleteFromMenu}
+              className="w-full text-left px-3 py-2 text-xs font-medium text-signal-red hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete {contextMenu.type === "project" ? "project" : "channel"}
+            </button>
+          </Motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  );
 });
 
 export default RoomSidebar;
 
 function ProjectItem({
-    project, isExpanded, rooms, isCreatingRoom, newRoomName, isPrivate, selectedRoomId,
-    onToggle, onCreateRoomToggle, onRoomNameChange, onPrivateToggle,
-    onCreateRoom, onCancelRoom, onRoomSelect, onContextMenu, unreadCounts, projectUnreadCount
+  project,
+  isExpanded,
+  rooms,
+  isCreatingRoom,
+  newRoomName,
+  isPrivate,
+  activeRoomId,
+  onToggle,
+  onCreateRoomToggle,
+  onRoomNameChange,
+  onPrivateToggle,
+  onCreateRoom,
+  onCancelRoom,
+  onRoomSelect,
+  onContextMenu,
+  unreadCounts,
+  projectUnreadCount,
 }) {
-    const initials = project.name.substring(0, 2).toUpperCase();
-    const reduceMotion = useReducedMotion();
-    return (
-        <div className="px-2">
-            {/* Project header */}
-            <div
-                onClick={onToggle}
-                onContextMenu={e => onContextMenu(e, "project", project)}
-                className={`project-card flex items-center gap-3 px-2 py-2 rounded-xl cursor-pointer transition-all duration-200 group select-none ${isExpanded ? "active" : ""
-                    }`}
-            >
-                <div className={`
-          project-card-badge w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-xs relative
-          transition-all duration-300 flex-shrink-0 shadow-sm
-          ${isExpanded
-                        ? "gradient-animated"
-                        : "bg-dc-active group-hover:bg-accent-purple/80"}
-        `}>
-                    {initials}
-                    {projectUnreadCount > 0 && (
-                        <div className="absolute -top-1.5 -right-1.5 bg-dc-error border-[2px] border-dc-bg text-white text-[10px] font-bold px-1.5 min-w-[20px] h-5 rounded-full flex items-center justify-center shadow-md animate-scale-in">
-                            {projectUnreadCount > 99 ? "99+" : projectUnreadCount}
-                        </div>
-                    )}
-                </div>
-                <span className={`flex-1 font-semibold text-sm truncate uppercase tracking-wide transition-colors ${isExpanded ? "text-white" : "text-text-secondary group-hover:text-white"
-                    }`}>
-                    {project.name}
-                </span>
-                <svg
-                    className={`w-3.5 h-3.5 text-text-muted transition-transform duration-300 flex-shrink-0 ${isExpanded ? "rotate-90" : ""}`}
-                    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
-                >
-                    <polyline points="9 18 15 12 9 6" />
-                </svg>
-            </div>
+  const initials = project.name.substring(0, 2).toUpperCase();
 
-            {/* Rooms accordion */}
-            <AnimatePresence initial={false}>
-            {isExpanded && (
-            <motion.div
-                className="overflow-hidden"
-                variants={slideDown}
-                initial={reduceMotion ? false : "hidden"}
-                animate="visible"
-                exit="exit"
-            >
-                <motion.div className="pl-4 pr-1 py-1 space-y-0.5" variants={fadeUp} initial={reduceMotion ? false : "hidden"} animate="visible">
-                    {/* Create room toggle */}
-                    <button
-                        onClick={e => { e.stopPropagation(); onCreateRoomToggle(); }}
-                        className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text-muted hover:text-white hover:bg-dc-hover rounded-lg transition-all group"
-                    >
-                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-                            <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-                        </svg>
-                        <span className="font-medium">Add Channel</span>
-                    </button>
-
-                    {/* Room creator inline */}
-                    {isCreatingRoom && (
-                        <div className="px-1 pb-1 animate-fade-in-down">
-                            <div className="flex items-center gap-1.5 glass rounded-lg px-2 py-1.5 border border-accent-purple/30">
-                                <button
-                                    onClick={onPrivateToggle}
-                                    className={`text-xs px-1 rounded transition-colors ${isPrivate ? "text-accent-amber" : "text-text-muted"}`}
-                                    title={isPrivate ? "Private" : "Public"}
-                                >
-                                    {isPrivate ? "🔒" : "#"}
-                                </button>
-                                <input
-                                    autoFocus
-                                    className="flex-1 text-xs bg-transparent text-white focus:outline-none"
-                                    placeholder={isPrivate ? "private-channel" : "new-channel"}
-                                    value={newRoomName}
-                                    onChange={e => onRoomNameChange(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
-                                    onKeyDown={e => { if (e.key === "Enter") onCreateRoom(); if (e.key === "Escape") onCancelRoom(); }}
-                                />
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Room list */}
-                    {rooms.map(r => (
-                        <button
-                            key={r.id}
-                            onClick={() => onRoomSelect(r)}
-                            onContextMenu={e => onContextMenu(e, "room", r)}
-                            className={`room-row w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-sm transition-all duration-150 group text-left ${selectedRoomId === r.id
-                                ? "active text-white"
-                                : "text-text-muted hover:text-white"
-                                }`}
-                        >
-                            <span className={`text-sm font-light opacity-70 ${r.is_private ? "text-accent-amber" : ""}`}>
-                                {r.is_private ? "🔒" : "#"}
-                            </span>
-                            <span className={`font-medium text-xs truncate flex-1 ${unreadCounts[String(r.id)] ? "text-white font-bold" : ""}`}>
-                                {r.name.toLowerCase().replace(/\s+/g, "-")}
-                            </span>
-                            {unreadCounts[String(r.id)] && (
-                                <span className="ml-auto bg-discord-red text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center">
-                                    {unreadCounts[String(r.id)]}
-                                </span>
-                            )}
-                        </button>
-                    ))}
-
-                    {rooms.length === 0 && !isCreatingRoom && (
-                        <div className="px-2 py-1.5 text-xs text-text-muted italic">No channels yet</div>
-                    )}
-                </motion.div>
-            </motion.div>
-            )}
-            </AnimatePresence>
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onToggle}
+        onContextMenu={(e) => onContextMenu(e, "project", project)}
+        className={`w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-left cursor-pointer transition-[background-color,border-color,color,transform] duration-100 ease-[cubic-bezier(0.23,1,0.32,1)] active:duration-[160ms] active:scale-[0.98] ${
+          isExpanded
+            ? "bg-paper-elevated border border-paper-border text-ink-primary"
+            : "border border-transparent text-ink-secondary hover:bg-paper-hover hover:text-ink-primary"
+        }`}
+      >
+        <div
+          className={`w-7 h-7 rounded-md font-mono font-bold text-[11px] flex items-center justify-center relative flex-shrink-0 transition-colors ${
+            isExpanded ? "bg-cobalt text-white" : "bg-paper-inset text-ink-primary border border-paper-border"
+          }`}
+        >
+          {initials}
+          {projectUnreadCount > 0 && (
+            <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-cobalt text-white font-mono text-[9px] font-bold flex items-center justify-center border border-paper-surface">
+              {projectUnreadCount > 99 ? "99+" : projectUnreadCount}
+            </span>
+          )}
         </div>
-    );
+        <span className="flex-1 text-xs font-semibold truncate">{project.name}</span>
+        <ChevronRight
+          className={`w-3.5 h-3.5 text-ink-muted flex-shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+            isExpanded ? "rotate-90" : ""
+          }`}
+        />
+      </button>
+
+      <div
+        className="accordion-grid"
+        data-open={isExpanded}
+        inert={!isExpanded}
+        aria-hidden={!isExpanded}
+      >
+        <div className="accordion-inner">
+          <div className="pl-4 pr-1 py-1.5 space-y-0.5 border-l border-paper-border ml-5 mt-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCreateRoomToggle();
+              }}
+              className="w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium text-ink-muted hover:text-ink-primary hover:bg-paper-hover cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Add channel</span>
+            </button>
+
+            {isCreatingRoom && (
+              <div className="py-1">
+                <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-paper-elevated border border-cobalt">
+                  <button
+                    type="button"
+                    onClick={onPrivateToggle}
+                    title={isPrivate ? "Private channel" : "Public channel"}
+                    className="text-ink-secondary hover:text-ink-primary cursor-pointer"
+                  >
+                    {isPrivate ? (
+                      <Lock className="w-3 h-3 text-signal-amber" />
+                    ) : (
+                      <Hash className="w-3 h-3" />
+                    )}
+                  </button>
+                  <input
+                    autoFocus
+                    className="flex-1 text-xs bg-transparent text-ink-primary placeholder-ink-muted focus:outline-none min-w-0"
+                    placeholder={isPrivate ? "private-channel" : "new-channel"}
+                    value={newRoomName}
+                    onChange={(e) =>
+                      onRoomNameChange(e.target.value.toLowerCase().replace(/\s+/g, "-"))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") onCreateRoom();
+                      if (e.key === "Escape") onCancelRoom();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={onCancelRoom}
+                    className="text-ink-muted hover:text-ink-primary cursor-pointer"
+                    aria-label="Cancel channel"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {rooms.map((r) => {
+              const isActive = String(activeRoomId) === String(r.id);
+              const unread = unreadCounts[String(r.id)];
+              return (
+                <button
+                  type="button"
+                  key={r.id}
+                  onClick={() => onRoomSelect(r)}
+                  onContextMenu={(e) => onContextMenu(e, "room", r)}
+                  className={`relative w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs text-left cursor-pointer transition-colors duration-150 border ${
+                    isActive
+                      ? "bg-cobalt-soft border-cobalt-border text-cobalt font-semibold"
+                      : "border-transparent text-ink-secondary hover:text-ink-primary hover:bg-paper-hover"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 flex-1 min-w-0">
+                    {r.is_private ? (
+                      <Lock className="w-3 h-3 text-signal-amber flex-shrink-0" />
+                    ) : (
+                      <Hash className="w-3 h-3 flex-shrink-0 opacity-70" />
+                    )}
+                    <span className={`truncate ${unread ? "font-bold text-ink-primary" : ""}`}>
+                      {r.name.toLowerCase().replace(/\s+/g, "-")}
+                    </span>
+                  </span>
+                  {unread > 0 && (
+                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-cobalt text-white">
+                      {unread}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            {rooms.length === 0 && !isCreatingRoom && (
+              <div className="px-2 py-1 text-[11px] text-ink-muted">No channels yet</div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function ProfileSettingsModal({ user, onClose, onUpdate }) {
-    const [nickname, setNickname] = useState(user?.nickname || "");
-    const [saving, setSaving] = useState(false);
-    const [error, setError] = useState("");
+  const [nickname, setNickname] = useState(user?.nickname || "");
+  const [gender, setGender] = useState(user?.gender || "neutral");
+  const [presetIndex, setPresetIndex] = useState(0);
+  const [shuffleRound, setShuffleRound] = useState(0);
+  const [photoFile, setPhotoFile] = useState(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState("");
+  const [customUrlOverride, setCustomUrlOverride] = useState(undefined);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const toast = useToast();
 
-    const handleSave = async (e) => {
-        e.preventDefault();
-        setError("");
-        setSaving(true);
-        try {
-            const apiBase = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
-            const res = await fetch(`${apiBase}/users/me`, {
-                method: "PATCH",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${localStorage.getItem("token")}`
-                },
-                body: JSON.stringify({ nickname: nickname.trim() })
-            });
-
-            if (!res.ok) {
-                const data = await res.json();
-                throw new Error(data.detail || "Failed to update profile");
-            }
-
-            const updatedUser = await res.json();
-            onUpdate(updatedUser);
-            onClose();
-        } catch (err) {
-            setError(err.message);
-        } finally {
-            setSaving(false);
-        }
+  useEffect(() => {
+    return () => {
+      if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
     };
+  }, [photoPreviewUrl]);
 
-    return (
-        <div className="absolute inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[200] animate-fade-in" onClick={onClose}>
-            <div className="glass-strong rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-[360px] animate-scale-in border border-white/[0.08]" onClick={e => e.stopPropagation()}>
-                <h3 className="text-xl font-bold text-white mb-1">My Profile</h3>
-                <p className="text-text-secondary text-xs mb-6">Customize how others see you in DevChat.</p>
+  const activeCustomUrl =
+    photoPreviewUrl ||
+    (customUrlOverride !== undefined ? customUrlOverride : user?.avatar_url || "");
 
-                {/* Avatar preview */}
-                <div className="flex justify-center mb-6">
-                    <div className="relative">
-                        <div className="w-20 h-20 rounded-full overflow-hidden border-4 border-dc-panel bg-dc-bg shadow-xl">
-                            <img src={getAvatarUrl(user?.username, user?.gender)} alt="avatar" className="w-full h-full object-cover" />
-                        </div>
-                        <span className="absolute bottom-0 right-0 w-6 h-6 bg-accent-green rounded-full border-4 border-dc-panel" title="Online" />
-                    </div>
-                </div>
+  const handlePhotoSelect = (file) => {
+    if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+    setPhotoFile(file);
+    setPhotoPreviewUrl(URL.createObjectURL(file));
+    setCustomUrlOverride(undefined);
+  };
 
-                <form onSubmit={handleSave} className="space-y-4">
-                    <div>
-                        <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">Display Name (Nickname)</label>
-                        <input
-                            type="text"
-                            value={nickname}
-                            onChange={(e) => setNickname(e.target.value)}
-                            placeholder={user?.username}
-                            maxLength={60}
-                            className="input-field"
-                        />
-                        <p className="text-[10px] text-text-muted mt-1.5">This name will be visible to everyone in your rooms.</p>
-                    </div>
+  const handleClearCustom = () => {
+    if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+    setPhotoFile(null);
+    setPhotoPreviewUrl("");
+    setCustomUrlOverride("");
+  };
 
-                    <div>
-                        <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">Username</label>
-                        <input
-                            type="text"
-                            value={user?.username}
-                            disabled
-                            className="input-field opacity-50 cursor-not-allowed bg-black/20"
-                        />
-                        <p className="text-[10px] text-text-muted mt-1.5">You cannot change your unique username.</p>
-                    </div>
+  const handleSave = async (e) => {
+    e.preventDefault();
+    setError("");
+    setSaving(true);
+    try {
+      let nextAvatarUrl = activeCustomUrl && !photoFile
+        ? activeCustomUrl
+        : getAvatarUrl(getPresetSeed(user?.username, presetIndex, shuffleRound), gender);
 
-                    {error && <p className="text-rose-400 text-xs mt-2">{error}</p>}
+      if (photoFile) {
+        const uploaded = await uploadAttachment(photoFile);
+        if (uploaded?.url) nextAvatarUrl = uploaded.url;
+      }
 
-                    <div className="flex gap-3 pt-4 border-t border-white/[0.05] mt-6">
-                        <button type="button" onClick={onClose} className="btn-ghost flex-1 py-2 text-sm">Cancel</button>
-                        <button type="submit" disabled={saving} className="btn-primary flex-1 py-2 text-sm">
-                            {saving ? "Saving..." : "Save Changes"}
-                        </button>
-                    </div>
-                </form>
-            </div>
+      const updatedUser = await updateUserProfile({
+        nickname: nickname.trim(),
+        avatar_url: nextAvatarUrl,
+        gender,
+      });
+      onUpdate(updatedUser);
+      toast.success("Profile updated");
+      onClose();
+    } catch (err) {
+      setError(err.message || "Failed to update profile");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Profile Settings"
+      subtitle="Update your display name, avatar preset, or photo."
+      maxWidth="max-w-[420px]"
+    >
+      <form onSubmit={handleSave} className="space-y-4">
+        <AvatarPicker
+          usernameSeed={user?.username}
+          label={nickname.trim() || `@${user?.username}`}
+          gender={gender}
+          onGenderChange={setGender}
+          presetIndex={presetIndex}
+          onPresetIndexChange={setPresetIndex}
+          shuffleRound={shuffleRound}
+          onShuffle={() => setShuffleRound((r) => r + 1)}
+          customAvatarUrl={activeCustomUrl}
+          onPhotoSelect={handlePhotoSelect}
+          onClearCustom={handleClearCustom}
+          onError={setError}
+        />
+
+        <div>
+          <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
+            Display Name
+          </label>
+          <input
+            type="text"
+            value={nickname}
+            onChange={(e) => setNickname(e.target.value)}
+            placeholder={user?.username}
+            maxLength={60}
+            className="input-field"
+          />
         </div>
-    );
+
+        <div>
+          <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
+            Username
+          </label>
+          <input
+            type="text"
+            value={user?.username || ""}
+            disabled
+            className="input-field bg-paper-inset text-ink-muted cursor-not-allowed"
+          />
+        </div>
+
+        {error && <p className="text-signal-red text-xs">{error}</p>}
+
+        <div className="flex gap-2.5 pt-2">
+          <button type="button" onClick={onClose} className="btn-secondary flex-1">
+            Cancel
+          </button>
+          <button type="submit" disabled={saving} className="btn-primary flex-1">
+            {saving ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
 }

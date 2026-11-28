@@ -1,12 +1,60 @@
 export const LANGUAGES = [
-  { value: "python", label: "Python", icon: "Py", monacoLang: "python" },
-  { value: "javascript", label: "JavaScript", icon: "Js", monacoLang: "javascript" },
-  { value: "typescript", label: "TypeScript", icon: "Ts", monacoLang: "typescript" },
-  { value: "java", label: "Java", icon: "Jv", monacoLang: "java" },
-  { value: "c", label: "C", icon: "C", monacoLang: "c" },
-  { value: "cpp", label: "C++", icon: "C+", monacoLang: "cpp" },
-  { value: "go", label: "Go", icon: "Go", monacoLang: "go" },
-  { value: "rust", label: "Rust", icon: "Rs", monacoLang: "rust" },
+  {
+    value: "python",
+    label: "Python",
+    short: "PY",
+    monacoLang: "python",
+    runtimeHint: "Python 3.10 with numpy, pandas, matplotlib, scipy, and scikit-learn",
+  },
+  {
+    value: "javascript",
+    label: "JavaScript",
+    short: "JS",
+    monacoLang: "javascript",
+    runtimeHint: "JavaScript (Node.js)",
+  },
+  {
+    value: "typescript",
+    label: "TypeScript",
+    short: "TS",
+    monacoLang: "typescript",
+    runtimeHint: "TypeScript (ts-node)",
+  },
+  {
+    value: "java",
+    label: "Java",
+    short: "JAVA",
+    monacoLang: "java",
+    runtimeHint: "Java (entry class: public class Main)",
+  },
+  {
+    value: "c",
+    label: "C",
+    short: "C",
+    monacoLang: "c",
+    runtimeHint: "C (GCC)",
+  },
+  {
+    value: "cpp",
+    label: "C++",
+    short: "C++",
+    monacoLang: "cpp",
+    runtimeHint: "C++ (C++17)",
+  },
+  {
+    value: "go",
+    label: "Go",
+    short: "GO",
+    monacoLang: "go",
+    runtimeHint: "Go",
+  },
+  {
+    value: "rust",
+    label: "Rust",
+    short: "RS",
+    monacoLang: "rust",
+    runtimeHint: "Rust",
+  },
 ];
 
 export const DEFAULT_LANGUAGE = "python";

@@ -59,7 +59,7 @@ Your workspace is ready.
 With DevChat you can:
 - chat with your team in real time
 - organize work into projects and rooms
-- share and run Python snippets directly in chat
+- share and run code in 8 languages directly in chat
 
 You can sign in anytime at {os.getenv("FRONTEND_URL", "").strip() or "DevChat"}.
 
@@ -84,7 +84,7 @@ The DevChat Team
           <div style="margin:28px 0;padding:20px;border-radius:18px;background:#161820;border:1px solid rgba(255,255,255,0.06);">
             <div style="margin-bottom:10px;">Chat with your team in real time</div>
             <div style="margin-bottom:10px;">Organize work into projects and rooms</div>
-            <div>Share and run Python snippets directly in chat</div>
+            <div>Share and run code in 8 languages directly in chat</div>
           </div>
           <a href="{os.getenv("FRONTEND_URL", "").strip() or '#'}" style="display:inline-block;margin-top:8px;padding:14px 22px;border-radius:14px;background:linear-gradient(135deg,#5865F2 0%,#7c3aed 100%);color:#ffffff;text-decoration:none;font-weight:700;">
             Open DevChat
