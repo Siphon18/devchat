@@ -5,6 +5,18 @@ import { useAuth } from "../context/AuthContext";
 import { BrandMark } from "../components/BrandMark";
 import { completeOAuthCallback } from "../services/api";
 
+function extractProviderFromState(state) {
+  if (!state || !state.includes(".")) return "";
+  try {
+    const raw = state.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = raw.padEnd(raw.length + ((4 - (raw.length % 4)) % 4), "=");
+    const parsed = JSON.parse(atob(padded));
+    return typeof parsed?.provider === "string" ? parsed.provider : "";
+  } catch {
+    return "";
+  }
+}
+
 export default function OAuthCallback() {
   const { login } = useAuth();
   const navigate = useNavigate();
@@ -14,7 +26,7 @@ export default function OAuthCallback() {
 
   const code = searchParams.get("code");
   const state = searchParams.get("state");
-  const provider = localStorage.getItem("oauth_provider");
+  const provider = localStorage.getItem("oauth_provider") || extractProviderFromState(state);
   const missingParamsError = !code || !provider ? "Missing authorization code or provider metadata." : "";
 
   useEffect(() => {

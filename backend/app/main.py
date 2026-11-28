@@ -482,19 +482,32 @@ GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
 
 
-def _create_oauth_state(provider: str) -> str:
-    """Create a signed, expiring OAuth state token."""
+def _resolve_oauth_redirect_uri(redirect_origin: Optional[str] = None) -> str:
+    """Resolve and allowlist the frontend OAuth callback URL."""
+    candidate = (redirect_origin or "").strip().rstrip("/")
+    if candidate and candidate in allowed_origins:
+        return f"{candidate}/oauth/callback"
+    if frontend_url:
+        return f"{frontend_url}/oauth/callback"
+    if extra_frontend_origins:
+        return f"{extra_frontend_origins[0]}/oauth/callback"
+    return "http://localhost:5173/oauth/callback"
+
+
+def _create_oauth_state(provider: str, redirect_uri: str) -> str:
+    """Create a signed, expiring OAuth state token bound to provider and redirect_uri."""
     return auth.create_access_token(
         data={
             "purpose": "oauth_state",
             "provider": provider,
+            "redirect_uri": redirect_uri,
             "nonce": secrets.token_urlsafe(16),
         },
         expires_delta=timedelta(minutes=10),
     )
 
 
-def _validate_oauth_state(state: str, provider: str) -> None:
+def _validate_oauth_state(state: str, provider: str) -> str:
     try:
         payload = jwt.decode(state, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
     except JWTError as exc:
@@ -503,18 +516,21 @@ def _validate_oauth_state(state: str, provider: str) -> None:
     if payload.get("purpose") != "oauth_state" or payload.get("provider") != provider:
         raise HTTPException(status_code=400, detail="Invalid or expired OAuth state")
 
+    return payload.get("redirect_uri") or _resolve_oauth_redirect_uri()
+
 
 @app.get("/oauth/github")
-def oauth_github_redirect():
+def oauth_github_redirect(redirect_origin: Optional[str] = None):
     """Redirect user to GitHub OAuth authorization page."""
     if not GITHUB_CLIENT_ID:
         raise HTTPException(400, "GitHub OAuth is not configured")
-    state = _create_oauth_state("github")
+    redirect_uri = _resolve_oauth_redirect_uri(redirect_origin)
+    state = _create_oauth_state("github", redirect_uri)
     params = urlencode({
         "client_id": GITHUB_CLIENT_ID,
         "scope": "read:user user:email",
         "state": state,
-        "redirect_uri": f"{frontend_url}/oauth/callback" if frontend_url else "",
+        "redirect_uri": redirect_uri,
     })
     return RedirectResponse(f"https://github.com/login/oauth/authorize?{params}")
 
@@ -526,11 +542,13 @@ async def oauth_github_callback(
     db: Session = Depends(get_db),
 ):
     """Exchange GitHub code for token, create/login user, return JWT."""
+    if not GITHUB_CLIENT_ID or not GITHUB_CLIENT_SECRET:
+        raise HTTPException(400, "GitHub OAuth is not configured")
     code = body.get("code", "").strip()
     state = body.get("state", "").strip()
     if not code:
         raise HTTPException(400, "Missing authorization code")
-    _validate_oauth_state(state, "github")
+    redirect_uri = _validate_oauth_state(state, "github")
 
     # Exchange code for access token
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -540,13 +558,15 @@ async def oauth_github_callback(
                 "client_id": GITHUB_CLIENT_ID,
                 "client_secret": GITHUB_CLIENT_SECRET,
                 "code": code,
+                "redirect_uri": redirect_uri,
             },
             headers={"Accept": "application/json"},
         )
         token_data = token_resp.json()
         access_token = token_data.get("access_token")
         if not access_token:
-            raise HTTPException(400, f"GitHub OAuth failed: {token_data.get('error_description', 'unknown error')}")
+            err_msg = token_data.get("error_description") or token_data.get("error") or "unknown error"
+            raise HTTPException(400, f"GitHub OAuth failed: {err_msg}")
 
         # Get user info
         user_resp = await client.get(
@@ -571,14 +591,15 @@ async def oauth_github_callback(
 
 
 @app.get("/oauth/google")
-def oauth_google_redirect():
+def oauth_google_redirect(redirect_origin: Optional[str] = None):
     """Redirect user to Google OAuth authorization page."""
     if not GOOGLE_CLIENT_ID:
         raise HTTPException(400, "Google OAuth is not configured")
-    state = _create_oauth_state("google")
+    redirect_uri = _resolve_oauth_redirect_uri(redirect_origin)
+    state = _create_oauth_state("google", redirect_uri)
     params = urlencode({
         "client_id": GOOGLE_CLIENT_ID,
-        "redirect_uri": f"{frontend_url}/oauth/callback" if frontend_url else "",
+        "redirect_uri": redirect_uri,
         "response_type": "code",
         "scope": "openid email profile",
         "state": state,
@@ -595,13 +616,13 @@ async def oauth_google_callback(
     db: Session = Depends(get_db),
 ):
     """Exchange Google code for token, create/login user, return JWT."""
+    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+        raise HTTPException(400, "Google OAuth is not configured")
     code = body.get("code", "").strip()
     state = body.get("state", "").strip()
     if not code:
         raise HTTPException(400, "Missing authorization code")
-    _validate_oauth_state(state, "google")
-
-    redirect_uri = f"{frontend_url}/oauth/callback" if frontend_url else ""
+    redirect_uri = _validate_oauth_state(state, "google")
 
     async with httpx.AsyncClient(timeout=10.0) as client:
         # Exchange code for tokens
@@ -618,7 +639,8 @@ async def oauth_google_callback(
         token_data = token_resp.json()
         access_token = token_data.get("access_token")
         if not access_token:
-            raise HTTPException(400, f"Google OAuth failed: {token_data.get('error_description', 'unknown error')}")
+            err_msg = token_data.get("error_description") or token_data.get("error") or "unknown error"
+            raise HTTPException(400, f"Google OAuth failed: {err_msg}")
 
         # Get user info
         user_resp = await client.get(

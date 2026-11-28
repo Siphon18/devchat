@@ -317,7 +317,8 @@ export default function LoginPage() {
 
   const startOAuth = (provider) => {
     localStorage.setItem("oauth_provider", provider);
-    window.location.href = `${getApiBase()}/oauth/${provider}`;
+    const origin = encodeURIComponent(window.location.origin);
+    window.location.href = `${getApiBase()}/oauth/${provider}?redirect_origin=${origin}`;
   };
 
   const stepVariants = {
